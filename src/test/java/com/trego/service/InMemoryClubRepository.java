@@ -54,10 +54,26 @@ public class InMemoryClubRepository implements ClubRepository {
     }
 
     @Override
-    public synchronized void addMember(String clubId, String uid) {
+    public synchronized boolean addMember(String clubId, String uid, int maxMembers) {
         Club c = clubs.get(clubId);
-        if (c != null && !c.getMemberIds().contains(uid)) {
-            c.getMemberIds().add(uid);
+        if (c == null) {
+            return false;
+        }
+        if (c.getMemberIds().contains(uid)) {
+            return true;
+        }
+        if (c.getMemberIds().size() >= maxMembers) {
+            return false;
+        }
+        c.getMemberIds().add(uid);
+        return true;
+    }
+
+    @Override
+    public synchronized void setJoinCode(String clubId, String joinCode) {
+        Club c = clubs.get(clubId);
+        if (c != null) {
+            c.setJoinCode(joinCode);
         }
     }
 

@@ -109,4 +109,15 @@ class ClubControllerTest extends SecuredControllerTestBase {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.error.code").value("NOT_CLUB_OWNER"));
     }
+
+    @Test
+    void ownerRotatesJoinCode() throws Exception {
+        ClubDto rotated = new ClubDto("club-1", "Lakeside Runners", "alice", "OWNER", 1, List.of("alice"), "WXYZ6789",
+                false, Instant.parse("2026-12-12T00:00:00Z"));
+        when(clubService.rotateJoinCode(argThat(u -> "alice".equals(u.getId())), eq("club-1"))).thenReturn(rotated);
+        mvc.perform(post("/clubs/club-1/join-code").with(authenticatedAs("alice")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.joinCode").value("WXYZ6789"));
+        mvc.perform(post("/clubs/club-1/join-code")).andExpect(status().isUnauthorized());
+    }
 }

@@ -117,14 +117,55 @@ public class SubscriptionService {
                 META_USER_ID, caller.getId());
 
         try {
+            closePendingCheckout(existing);
             String customerId = ensureCustomer(existing, caller.getEmail(), customerName, metadata);
             StripeGateway.CheckoutSession session = stripe.createCheckoutSession(new StripeGateway.CheckoutRequest(
                     customerId, priceId, ownerType.name() + ":" + ownerId, metadata,
-                    withSessionIdParam(props.getSuccessUrl()), props.getCancelUrl(), null));
+                    withSessionIdParam(props.getSuccessUrl()), props.getCancelUrl(), props.isAllowPromotionCodes()));
+            rememberPendingCheckout(ownerType, ownerId, session.id());
             logger.info("Checkout session {} created for {} {} plan {}", session.id(), ownerType, ownerId, plan);
             return new CheckoutSessionDto(session.id(), session.url());
         } catch (StripeException e) {
             throw stripeFailure("checkout", e);
+        }
+    }
+
+    /**
+     * Only one Checkout session per owner may be open, so a double tap or two devices cannot
+     * produce two paid subscriptions. An open earlier session is expired; a completed one whose
+     * webhook has not arrived yet blocks a new checkout until it does.
+     */
+    private void closePendingCheckout(BillingRecord existing) throws StripeException {
+        String pending = existing.getPendingCheckoutSessionId();
+        if (!notBlank(pending)) {
+            return;
+        }
+        String status = stripe.checkoutSessionStatus(pending);
+        if ("open".equals(status)) {
+            stripe.expireCheckoutSession(pending);
+        } else if ("complete".equals(status)) {
+            throw new BillingException(HttpStatus.CONFLICT, "CHECKOUT_IN_PROGRESS",
+                    "A payment for this plan is already being processed. Try again in a minute.");
+        }
+    }
+
+    /** Records the new session; if another request recorded one in the meantime, expire that one. */
+    private void rememberPendingCheckout(BillingOwnerType ownerType, String ownerId, String sessionId) {
+        String[] replaced = {null};
+        billingRepository.update(ownerType, ownerId, r -> {
+            replaced[0] = r.getPendingCheckoutSessionId();
+            r.setPendingCheckoutSessionId(sessionId);
+            return r;
+        });
+        String other = replaced[0];
+        if (notBlank(other) && !other.equals(sessionId)) {
+            try {
+                if ("open".equals(stripe.checkoutSessionStatus(other))) {
+                    stripe.expireCheckoutSession(other);
+                }
+            } catch (StripeException e) {
+                logger.warn("Could not expire superseded checkout session {}: {}", other, e.getMessage());
+            }
         }
     }
 
@@ -224,6 +265,9 @@ public class SubscriptionService {
             if (r.getStripeCustomerId() == null) {
                 r.setStripeCustomerId(session.getCustomer());
             }
+            if (session.getId() != null && session.getId().equals(r.getPendingCheckoutSessionId())) {
+                r.setPendingCheckoutSessionId(null);
+            }
             // Link the new subscription unless a different one is already active.
             if (!r.isEntitled() || r.getStripeSubscriptionId() == null) {
                 r.setStripeSubscriptionId(session.getSubscription());
@@ -238,10 +282,19 @@ public class SubscriptionService {
 
     private WebhookOutcome onSubscriptionChanged(Event event) {
         Optional<Subscription> obj = dataObject(event, Subscription.class);
-        if (obj.isEmpty()) {
+        if (obj.isEmpty() || !notBlank(obj.get().getId())) {
             return WebhookOutcome.IGNORED;
         }
-        Subscription sub = obj.get();
+        // Store what Stripe has now, not the event's snapshot: events can arrive out of order or
+        // in the same second, and endpoints on newer API versions move fields off the subscription.
+        // Reading at the library's pinned API version avoids both. A failed read returns 502 so
+        // Stripe delivers the event again.
+        Subscription sub;
+        try {
+            sub = stripe.retrieveSubscription(obj.get().getId());
+        } catch (StripeException e) {
+            throw stripeFailure("subscription read", e);
+        }
         Owner owner = ownerFrom(sub.getMetadata());
         if (owner == null) {
             logger.warn("Subscription {} has no Trego owner metadata; ignored", sub.getId());
@@ -260,16 +313,21 @@ public class SubscriptionService {
         long created = event.getCreated() == null ? 0L : event.getCreated();
         final Plan resolvedPlan = plan;
         boolean[] applied = {false};
+        String[] duplicateOf = {null};
 
         BillingRecord stored = billingRepository.update(owner.type(), owner.id(), r -> {
             applied[0] = false; // the store may retry this function
+            duplicateOf[0] = null;
             if (created < r.getLastEventCreated()) {
-                return null; // older than what we already applied
+                return null; // an older event; a newer one already stored a fresher read
             }
             boolean otherSubscription = r.getStripeSubscriptionId() != null
                     && !r.getStripeSubscriptionId().equals(sub.getId());
             if (otherSubscription && r.isEntitled() && !incomingEntitled) {
                 return null; // an old subscription ending must not cancel the current active one
+            }
+            if (otherSubscription && r.isEntitled()) {
+                duplicateOf[0] = r.getStripeSubscriptionId();
             }
             r.setStripeSubscriptionId(sub.getId());
             if (sub.getCustomer() != null) {
@@ -287,6 +345,11 @@ public class SubscriptionService {
             return r;
         });
 
+        if (duplicateOf[0] != null) {
+            // Should not happen with one open checkout per owner, but if it does a person pays twice.
+            logger.error("DUPLICATE_SUBSCRIPTION {} {} has two active subscriptions: {} (older) and {} (kept). "
+                    + "Cancel and refund the older one in Stripe.", owner.type(), owner.id(), duplicateOf[0], sub.getId());
+        }
         if (owner.type() == BillingOwnerType.USER && applied[0]) {
             billingRepository.mirrorUserSubscription(owner.id(),
                     stored.isEntitled() ? "PREMIUM" : "FREE",
@@ -315,7 +378,9 @@ public class SubscriptionService {
         if (notBlank(existing.getStripeCustomerId())) {
             return existing.getStripeCustomerId();
         }
-        String created = stripe.createCustomer(email, name, metadata);
+        // Same key for the same owner, so two racing requests get one Stripe customer.
+        String created = stripe.createCustomer(email, name, metadata,
+                "trego-customer-" + existing.getOwnerType().name() + "-" + existing.getOwnerId());
         // Keep whichever customer was stored first if two checkouts raced.
         BillingRecord stored = billingRepository.update(existing.getOwnerType(), existing.getOwnerId(), r -> {
             if (notBlank(r.getStripeCustomerId())) {

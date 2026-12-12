@@ -18,8 +18,14 @@ public interface ClubRepository {
     /** Clubs whose memberIds contain uid (owners are members of their own clubs). */
     List<Club> findByMember(String uid);
 
-    /** Atomically add a member; no-op if already present. */
-    void addMember(String clubId, String uid);
+    /**
+     * Atomically add a member unless the club already has maxMembers. Returns true if uid is a
+     * member afterwards (added now or already there), false if the club is full or gone.
+     */
+    boolean addMember(String clubId, String uid, int maxMembers);
+
+    /** Replace the club's join code. */
+    void setJoinCode(String clubId, String joinCode);
 
     /** Atomically remove a member; no-op if absent. */
     void removeMember(String clubId, String uid);

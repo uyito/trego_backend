@@ -438,10 +438,14 @@ they are inside the 7-day trial new accounts get; or they are an admin. Otherwis
 return `403` with error code `PREMIUM_REQUIRED`.
 
 Paid state lives in Firestore at `billing/{USER|CLUB}_{ownerId}` and is written only by the
-signature-verified Stripe webhook. For individual plans the webhook also mirrors
-`subscriptionStatus` (`PREMIUM`/`FREE`) and `subscriptionId` onto `users/{uid}` for display.
-Clubs live at `clubs/{clubId}`. Clients must not be able to write either collection
-(see Firestore security rules).
+signature-verified Stripe webhook. For individual plans the webhook also copies
+`subscriptionStatus` (`PREMIUM`/`FREE`) and `subscriptionId` onto `users/{uid}`, but other
+profile writes can overwrite that copy and premium checks never read it: apps must use
+`GET /api/billing/subscription` for anything that decides access. Clubs live at `clubs/{clubId}`.
+Apps must not be able to read or write either collection, or change `roles`,
+`subscriptionStatus`, `subscriptionId` or `trialEndDate` on a user: `firestore.rules` in this
+repository enforces that and has to be deployed to the Firebase project before real payments
+(`firebase deploy --only firestore:rules`).
 
 ### Payment flow
 1. App calls `POST /api/billing/checkout` and opens the returned `url` (Stripe-hosted checkout).
@@ -488,6 +492,8 @@ or, for a club (caller must be the club's owner):
   "data": { "sessionId": "cs_test_...", "url": "https://checkout.stripe.com/c/pay/cs_test_..." }
 }
 ```
+Only one checkout per user or club stays open: starting a new one expires the previous unpaid
+one, so a double tap or a second device cannot lead to two subscriptions.
 
 **Error Responses:**
 - `400 INVALID_PLAN`: `plan` missing or unknown
@@ -495,6 +501,8 @@ or, for a club (caller must be the club's owner):
 - `403 NOT_CLUB_OWNER`: caller is a member, not the owner
 - `404 CLUB_NOT_FOUND`: no such club, or caller is not in it
 - `409 ALREADY_SUBSCRIBED`: that user or club already has an active subscription (use the portal)
+- `409 CHECKOUT_IN_PROGRESS`: an earlier checkout for the same user or club was paid and its
+  webhook has not arrived yet; try again shortly
 - `502 EXT_002`: Stripe returned an error
 - `503 BILLING_NOT_CONFIGURED`: Stripe keys, price or redirect URLs not set on the server
 
@@ -548,12 +556,21 @@ is absent if the club never subscribed. `status` is Stripe's subscription status
 Requires the `Stripe-Signature` header; the raw body is verified against `STRIPE_WEBHOOK_SECRET`
 (5-minute tolerance). Handles `checkout.session.completed` and
 `customer.subscription.created|updated|deleted`; other events are acknowledged and ignored.
-Events older than the last applied one for that owner are ignored, so out-of-order delivery is safe.
+For subscription events the server reads the subscription from Stripe and stores that, not the
+event's copy, so events that arrive late, out of order or in the same second all end in Stripe's
+current state. If two subscriptions for the same user or club are ever active at once, the newer
+one is kept and the server logs `DUPLICATE_SUBSCRIPTION` with both IDs so the older one can be
+refunded.
 
-**Response (200 OK):** `{"success": true, "data": {"outcome": "APPLIED" | "IGNORED"}}`
+**Response (200 OK):**
+```json
+{ "success": true, "message": "Webhook received", "data": { "outcome": "APPLIED" },
+  "timestamp": "2026-12-12T04:00:00" }
+```
+`outcome` is `APPLIED` or `IGNORED`.
 
-**Error Responses:** `400 INVALID_SIGNATURE`, `400 INVALID_PAYLOAD`,
-`503 WEBHOOK_NOT_CONFIGURED` (Stripe retries non-2xx responses).
+**Error Responses:** `400 INVALID_SIGNATURE`, `400 INVALID_PAYLOAD`, `502 EXT_002` (could not read
+the subscription from Stripe), `503 WEBHOOK_NOT_CONFIGURED`. Stripe retries non-2xx responses.
 
 ### 6. Create Club
 **POST** `/api/clubs` (authenticated) — body `{ "name": "Lakeside Runners" }` (2 to 80 characters).
@@ -566,7 +583,8 @@ The caller becomes owner and first member.
             "memberCount": 1, "memberIds": ["uid"], "joinCode": "K7QX2MPA",
             "subscriptionActive": false, "createdAt": "2026-12-12T04:00:00Z" } }
 ```
-`memberIds` and `joinCode` are only returned to the owner. Errors: `400 INVALID_CLUB_NAME`.
+`memberIds` and `joinCode` are only returned to the owner; members see `ownerId` and the member
+count. Errors: `400 INVALID_CLUB_NAME`.
 
 ### 7. My Clubs
 **GET** `/api/clubs/mine` (authenticated) — clubs the caller owns or belongs to (array of the club object above).
@@ -576,12 +594,25 @@ The caller becomes owner and first member.
 
 ### 9. Join Club
 **POST** `/api/clubs/join` (authenticated) — body `{ "code": "K7QX2MPA" }` (case-insensitive).
-Errors: `404 INVALID_JOIN_CODE`.
+Errors: `404 INVALID_JOIN_CODE`, `409 CLUB_FULL` (club has `CLUB_MAX_MEMBERS` members, default 200).
 
 ### 10. Remove Member / Leave Club
 **DELETE** `/api/clubs/{clubId}/members/{memberId}` (authenticated). The owner can remove any
-member; a member can remove themself. Errors: `400 OWNER_CANNOT_LEAVE`, `403 NOT_CLUB_OWNER`,
+member; a member can remove themself. When the owner removes someone, the join code changes so
+the removed member cannot rejoin with it. Errors: `400 OWNER_CANNOT_LEAVE`, `403 NOT_CLUB_OWNER`,
 `404 CLUB_NOT_FOUND`, `404 MEMBER_NOT_FOUND`.
+
+### 11. Change Join Code
+**POST** `/api/clubs/{clubId}/join-code` (authenticated, owner only). Replaces the join code; the
+old one stops working. Returns the club object with the new `joinCode`.
+Errors: `403 NOT_CLUB_OWNER`, `404 CLUB_NOT_FOUND`.
+
+### Errors on billing and club endpoints
+Every error uses the standard envelope (`success: false`, `error.code`). Besides the codes above:
+`400 INVALID_REQUEST` (body is not valid JSON), `415 UNSUPPORTED_MEDIA_TYPE` (send
+`application/json`), `503 FB_003` (storage unavailable, retry), `500 SERVER_ERROR`.
+Premium endpoints return `401 AUTH_REQUIRED` without a signed-in user and `403 PREMIUM_REQUIRED`
+without premium.
 
 ### Billing configuration (server environment)
 
@@ -594,11 +625,15 @@ member; a member can remove themself. Errors: `400 OWNER_CANNOT_LEAVE`, `403 NOT
 | `BILLING_SUCCESS_URL` | `https://app.example/billing/success` | `session_id={CHECKOUT_SESSION_ID}` is appended if absent |
 | `BILLING_CANCEL_URL` | `https://app.example/billing/cancel` | |
 | `BILLING_PORTAL_RETURN_URL` | `https://app.example/settings/billing` | |
+| `BILLING_ALLOW_PROMOTION_CODES` | `false` | Optional. `true` shows Stripe's promo-code box in Checkout; any 100%-off code in Stripe then gives free premium |
+| `CLUB_MAX_MEMBERS` | `200` | Optional. Most members per club, owner included |
 
 In Stripe: create the two recurring prices, add a webhook endpoint at
 `https://<backend>/api/billing/webhook` for `checkout.session.completed` and
 `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`,
-and turn on the customer portal (Settings → Billing → Customer portal).
+and turn on the customer portal (Settings → Billing → Customer portal). Create the webhook
+endpoint at API version `2023-10-16` (the version this server's Stripe library uses); the server
+re-reads each subscription at that version anyway, but a matching endpoint avoids surprises.
 
 ---
 
@@ -904,10 +939,12 @@ sequenceDiagram
 
 ### Billing Errors
 - `PREMIUM_REQUIRED`: Endpoint needs an active subscription, club membership or trial
-- `INVALID_PLAN`, `CLUB_ID_REQUIRED`, `ALREADY_SUBSCRIBED`, `NO_BILLING_ACCOUNT`: Checkout / portal request problems
+- `AUTH_REQUIRED`: Premium endpoint reached without a signed-in user
+- `INVALID_PLAN`, `CLUB_ID_REQUIRED`, `ALREADY_SUBSCRIBED`, `CHECKOUT_IN_PROGRESS`, `NO_BILLING_ACCOUNT`: Checkout / portal request problems
+- `INVALID_REQUEST`, `UNSUPPORTED_MEDIA_TYPE`, `SERVER_ERROR`: Malformed request or unexpected failure
 - `BILLING_NOT_CONFIGURED`, `WEBHOOK_NOT_CONFIGURED`: Stripe settings missing on the server
 - `INVALID_SIGNATURE`, `INVALID_PAYLOAD`: Webhook rejected
-- `CLUB_NOT_FOUND`, `NOT_CLUB_OWNER`, `INVALID_CLUB_NAME`, `INVALID_JOIN_CODE`, `OWNER_CANNOT_LEAVE`, `MEMBER_NOT_FOUND`: Club requests
+- `CLUB_NOT_FOUND`, `NOT_CLUB_OWNER`, `INVALID_CLUB_NAME`, `INVALID_JOIN_CODE`, `CLUB_FULL`, `OWNER_CANNOT_LEAVE`, `MEMBER_NOT_FOUND`: Club requests
 
 ---
 

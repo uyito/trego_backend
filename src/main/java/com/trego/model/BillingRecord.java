@@ -24,6 +24,8 @@ public class BillingRecord {
     private boolean cancelAtPeriodEnd;
     /** Stripe event.created (epoch seconds) of the last subscription event applied; guards against out-of-order delivery. */
     private long lastEventCreated;
+    /** The Checkout session started most recently and not yet completed; any older open one is expired. */
+    private String pendingCheckoutSessionId;
     private Instant updatedAt;
 
     public BillingRecord() {
@@ -55,6 +57,7 @@ public class BillingRecord {
         c.currentPeriodEnd = currentPeriodEnd;
         c.cancelAtPeriodEnd = cancelAtPeriodEnd;
         c.lastEventCreated = lastEventCreated;
+        c.pendingCheckoutSessionId = pendingCheckoutSessionId;
         c.updatedAt = updatedAt;
         return c;
     }
@@ -77,6 +80,8 @@ public class BillingRecord {
     public void setCancelAtPeriodEnd(boolean cancelAtPeriodEnd) { this.cancelAtPeriodEnd = cancelAtPeriodEnd; }
     public long getLastEventCreated() { return lastEventCreated; }
     public void setLastEventCreated(long lastEventCreated) { this.lastEventCreated = lastEventCreated; }
+    public String getPendingCheckoutSessionId() { return pendingCheckoutSessionId; }
+    public void setPendingCheckoutSessionId(String pendingCheckoutSessionId) { this.pendingCheckoutSessionId = pendingCheckoutSessionId; }
     public Instant getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(Instant updatedAt) { this.updatedAt = updatedAt; }
 }

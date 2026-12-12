@@ -119,4 +119,45 @@ class ClubServiceTest {
         t.clubService.removeMember(alice, club.id(), "bob");
         assertThat(t.premium.hasPremium(bob)).isFalse();
     }
+
+    @Test
+    void removedMemberCannotRejoinWithOldCode() {
+        ClubDto club = t.clubService.create(alice, "Lakeside Runners");
+        t.clubService.join(bob, club.joinCode());
+        t.clubService.removeMember(alice, club.id(), "bob");
+
+        assertBillingError(() -> t.clubService.join(bob, club.joinCode()), HttpStatus.NOT_FOUND, "INVALID_JOIN_CODE");
+        String newCode = t.clubService.get(alice, club.id()).joinCode();
+        assertThat(newCode).isNotEqualTo(club.joinCode()).hasSize(8);
+    }
+
+    @Test
+    void memberLeavingKeepsTheCode() {
+        ClubDto club = t.clubService.create(alice, "Lakeside Runners");
+        t.clubService.join(bob, club.joinCode());
+        t.clubService.removeMember(bob, club.id(), "bob");
+        assertThat(t.clubService.get(alice, club.id()).joinCode()).isEqualTo(club.joinCode());
+    }
+
+    @Test
+    void ownerRotatesJoinCodeAndMembersCannot() {
+        ClubDto club = t.clubService.create(alice, "Lakeside Runners");
+        t.clubService.join(bob, club.joinCode());
+        assertBillingError(() -> t.clubService.rotateJoinCode(bob, club.id()), HttpStatus.FORBIDDEN, "NOT_CLUB_OWNER");
+        assertBillingError(() -> t.clubService.rotateJoinCode(carol, club.id()), HttpStatus.NOT_FOUND, "CLUB_NOT_FOUND");
+
+        ClubDto rotated = t.clubService.rotateJoinCode(alice, club.id());
+        assertThat(rotated.joinCode()).isNotEqualTo(club.joinCode());
+        assertBillingError(() -> t.clubService.join(carol, club.joinCode()), HttpStatus.NOT_FOUND, "INVALID_JOIN_CODE");
+        assertThat(t.clubService.join(carol, rotated.joinCode()).memberCount()).isEqualTo(3);
+    }
+
+    @Test
+    void fullClubRejectsNewMembersButNotExistingOnes() {
+        t.props.setClubMaxMembers(2);
+        ClubDto club = t.clubService.create(alice, "Lakeside Runners");
+        t.clubService.join(bob, club.joinCode());
+        assertBillingError(() -> t.clubService.join(carol, club.joinCode()), HttpStatus.CONFLICT, "CLUB_FULL");
+        assertThat(t.clubService.join(bob, club.joinCode()).memberCount()).isEqualTo(2);
+    }
 }

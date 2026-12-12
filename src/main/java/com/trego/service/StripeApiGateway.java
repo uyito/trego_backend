@@ -4,6 +4,7 @@ import com.stripe.exception.SignatureVerificationException;
 import com.stripe.exception.StripeException;
 import com.stripe.model.Customer;
 import com.stripe.model.Event;
+import com.stripe.model.Subscription;
 import com.stripe.net.RequestOptions;
 import com.stripe.net.Webhook;
 import com.stripe.param.CustomerCreateParams;
@@ -31,7 +32,8 @@ public class StripeApiGateway implements StripeGateway {
     }
 
     @Override
-    public String createCustomer(String email, String name, Map<String, String> metadata) throws StripeException {
+    public String createCustomer(String email, String name, Map<String, String> metadata, String idempotencyKey)
+            throws StripeException {
         CustomerCreateParams.Builder params = CustomerCreateParams.builder().putAllMetadata(metadata);
         if (email != null && !email.isBlank()) {
             params.setEmail(email);
@@ -39,7 +41,7 @@ public class StripeApiGateway implements StripeGateway {
         if (name != null && !name.isBlank()) {
             params.setName(name);
         }
-        return Customer.create(params.build(), options(null)).getId();
+        return Customer.create(params.build(), options(idempotencyKey)).getId();
     }
 
     @Override
@@ -56,13 +58,28 @@ public class StripeApiGateway implements StripeGateway {
                 .setSubscriptionData(com.stripe.param.checkout.SessionCreateParams.SubscriptionData.builder()
                         .putAllMetadata(r.metadata())
                         .build())
-                .setAllowPromotionCodes(true)
+                .setAllowPromotionCodes(r.allowPromotionCodes())
                 .setSuccessUrl(r.successUrl())
                 .setCancelUrl(r.cancelUrl())
                 .build();
         com.stripe.model.checkout.Session s =
-                com.stripe.model.checkout.Session.create(params, options(r.idempotencyKey()));
+                com.stripe.model.checkout.Session.create(params, options(null));
         return new CheckoutSession(s.getId(), s.getUrl());
+    }
+
+    @Override
+    public String checkoutSessionStatus(String sessionId) throws StripeException {
+        return com.stripe.model.checkout.Session.retrieve(sessionId, options(null)).getStatus();
+    }
+
+    @Override
+    public void expireCheckoutSession(String sessionId) throws StripeException {
+        com.stripe.model.checkout.Session.retrieve(sessionId, options(null)).expire(options(null));
+    }
+
+    @Override
+    public Subscription retrieveSubscription(String subscriptionId) throws StripeException {
+        return Subscription.retrieve(subscriptionId, options(null));
     }
 
     @Override

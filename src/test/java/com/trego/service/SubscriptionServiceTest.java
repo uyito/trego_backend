@@ -399,4 +399,135 @@ class SubscriptionServiceTest {
         assertThat(SubscriptionService.withSessionIdParam("https://x.test/ok?s={CHECKOUT_SESSION_ID}"))
                 .isEqualTo("https://x.test/ok?s={CHECKOUT_SESSION_ID}");
     }
+
+    // ------------------------------------------------------------ review fixes
+
+    @Test
+    void sameSecondCreatedAfterUpdatedKeepsStripesCurrentState() {
+        String active = subscription("sub_1", "cus_1", "active", PRICE_INDIVIDUAL, "USER", "alice",
+                "INDIVIDUAL_PREMIUM", periodEnd, false);
+        String incomplete = subscription("sub_1", "cus_1", "incomplete", PRICE_INDIVIDUAL, "USER", "alice",
+                "INDIVIDUAL_PREMIUM", periodEnd, false);
+        t.stripe.setLiveSubscription(active);
+
+        deliver(event("evt_2", "customer.subscription.updated", now, active));
+        deliver(event("evt_1", "customer.subscription.created", now, incomplete));
+
+        BillingRecord r = t.billing.find(BillingOwnerType.USER, "alice").orElseThrow();
+        assertThat(r.getStatus()).isEqualTo("active");
+        assertThat(t.premium.hasPremium(alice)).isTrue();
+    }
+
+    @Test
+    void webhookStoresLiveSubscriptionNotEventSnapshot() {
+        long laterEnd = periodEnd + 3600;
+        t.stripe.setLiveSubscription(subscription("sub_1", "cus_1", "active", PRICE_INDIVIDUAL, "USER", "alice",
+                "INDIVIDUAL_PREMIUM", laterEnd, true));
+        deliver(event("evt_1", "customer.subscription.updated", now,
+                subscription("sub_1", "cus_1", "trialing", PRICE_INDIVIDUAL, "USER", "alice",
+                        "INDIVIDUAL_PREMIUM", periodEnd, false)));
+
+        BillingRecord r = t.billing.find(BillingOwnerType.USER, "alice").orElseThrow();
+        assertThat(r.getStatus()).isEqualTo("active");
+        assertThat(r.getCurrentPeriodEnd()).isEqualTo(Instant.ofEpochSecond(laterEnd));
+        assertThat(r.isCancelAtPeriodEnd()).isTrue();
+        assertThat(t.stripe.subscriptionReads).isEqualTo(1);
+    }
+
+    @Test
+    void webhookReturns502WhenStripeReadFailsSoStripeRetries() {
+        String payload = event("evt_1", "customer.subscription.updated", now,
+                subscription("sub_1", "cus_1", "active", PRICE_INDIVIDUAL, "USER", "alice",
+                        "INDIVIDUAL_PREMIUM", periodEnd, false));
+        String sig = sign(payload);
+        t.stripe.liveSubscriptions.clear();
+        // Parse succeeds, then the subscription read fails.
+        FakeStripeGateway failing = new FakeStripeGateway(t.props) {
+            @Override
+            public com.stripe.model.Subscription retrieveSubscription(String id)
+                    throws com.stripe.exception.StripeException {
+                throw new com.stripe.exception.ApiConnectionException("simulated outage");
+            }
+        };
+        SubscriptionService svc = new SubscriptionService(t.props, failing, t.billing, t.clubs, t.premium);
+        assertBillingError(() -> svc.handleWebhook(payload, sig), HttpStatus.BAD_GATEWAY, "EXT_002");
+        assertThat(t.billing.find(BillingOwnerType.USER, "alice")).isEmpty();
+    }
+
+    @Test
+    void secondCheckoutExpiresTheFirstOpenSession() {
+        CheckoutSessionDto first = t.subscriptions.startCheckout(alice, "INDIVIDUAL_PREMIUM", null);
+        CheckoutSessionDto second = t.subscriptions.startCheckout(alice, "INDIVIDUAL_PREMIUM", null);
+
+        assertThat(t.stripe.expiredSessions).containsExactly(first.sessionId());
+        assertThat(t.billing.find(BillingOwnerType.USER, "alice").orElseThrow().getPendingCheckoutSessionId())
+                .isEqualTo(second.sessionId());
+        assertThat(t.stripe.customersCreated).hasSize(1);
+    }
+
+    @Test
+    void checkoutIsRefusedWhileAPaidSessionAwaitsItsWebhook() {
+        CheckoutSessionDto first = t.subscriptions.startCheckout(alice, "INDIVIDUAL_PREMIUM", null);
+        t.stripe.sessionStatus.put(first.sessionId(), "complete");
+
+        assertBillingError(() -> t.subscriptions.startCheckout(alice, "INDIVIDUAL_PREMIUM", null),
+                HttpStatus.CONFLICT, "CHECKOUT_IN_PROGRESS");
+        assertThat(t.stripe.checkoutRequests).hasSize(1);
+    }
+
+    @Test
+    void checkoutCompletedClearsPendingSessionSoALaterCheckoutCanStart() {
+        CheckoutSessionDto first = t.subscriptions.startCheckout(alice, "INDIVIDUAL_PREMIUM", null);
+        t.stripe.sessionStatus.put(first.sessionId(), "complete");
+        deliver(event("evt_1", "checkout.session.completed", now,
+                checkoutSession(first.sessionId(), "cus_test_1", "sub_1", "USER", "alice", "INDIVIDUAL_PREMIUM")));
+        assertThat(t.billing.find(BillingOwnerType.USER, "alice").orElseThrow().getPendingCheckoutSessionId()).isNull();
+
+        // e.g. the subscription later lapsed and they buy again
+        t.subscriptions.startCheckout(alice, "INDIVIDUAL_PREMIUM", null);
+        assertThat(t.stripe.checkoutRequests).hasSize(2);
+    }
+
+    @Test
+    void expiredEarlierSessionIsNotExpiredAgain() {
+        CheckoutSessionDto first = t.subscriptions.startCheckout(alice, "INDIVIDUAL_PREMIUM", null);
+        t.stripe.sessionStatus.put(first.sessionId(), "expired");
+        t.subscriptions.startCheckout(alice, "INDIVIDUAL_PREMIUM", null);
+        assertThat(t.stripe.expiredSessions).isEmpty();
+    }
+
+    @Test
+    void customerCreationUsesOwnerIdempotencyKey() {
+        t.subscriptions.startCheckout(alice, "INDIVIDUAL_PREMIUM", null);
+        assertThat(t.stripe.customerIdempotencyKeys).containsExactly("trego-customer-USER-alice");
+    }
+
+    @Test
+    void promotionCodesAreOffUnlessConfigured() {
+        t.subscriptions.startCheckout(alice, "INDIVIDUAL_PREMIUM", null);
+        assertThat(t.stripe.checkoutRequests.get(0).allowPromotionCodes()).isFalse();
+
+        t.props.setAllowPromotionCodes(true);
+        t.stripe.sessionStatus.clear();
+        t.subscriptions.startCheckout(alice, "INDIVIDUAL_PREMIUM", null);
+        assertThat(t.stripe.checkoutRequests.get(1).allowPromotionCodes()).isTrue();
+    }
+
+    @Test
+    void secondActiveSubscriptionIsKeptAndFlagged() {
+        deliver(event("evt_1", "customer.subscription.created", now,
+                subscription("sub_old", "cus_1", "active", PRICE_INDIVIDUAL, "USER", "alice",
+                        "INDIVIDUAL_PREMIUM", periodEnd, false)));
+        deliver(event("evt_2", "customer.subscription.created", now + 1,
+                subscription("sub_new", "cus_1", "active", PRICE_INDIVIDUAL, "USER", "alice",
+                        "INDIVIDUAL_PREMIUM", periodEnd, false)));
+        // the older one being cancelled for the refund must not end access
+        deliver(event("evt_3", "customer.subscription.deleted", now + 2,
+                subscription("sub_old", "cus_1", "canceled", PRICE_INDIVIDUAL, "USER", "alice",
+                        "INDIVIDUAL_PREMIUM", periodEnd, false)));
+
+        BillingRecord r = t.billing.find(BillingOwnerType.USER, "alice").orElseThrow();
+        assertThat(r.getStripeSubscriptionId()).isEqualTo("sub_new");
+        assertThat(r.isEntitled()).isTrue();
+    }
 }

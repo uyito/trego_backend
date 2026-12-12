@@ -96,6 +96,7 @@ public class FirestoreBillingRepository implements BillingRepository {
         m.put("currentPeriodEnd", toTimestamp(r.getCurrentPeriodEnd()));
         m.put("cancelAtPeriodEnd", r.isCancelAtPeriodEnd());
         m.put("lastEventCreated", r.getLastEventCreated());
+        m.put("pendingCheckoutSessionId", r.getPendingCheckoutSessionId());
         m.put("updatedAt", toTimestamp(r.getUpdatedAt()));
         return m;
     }
@@ -113,6 +114,7 @@ public class FirestoreBillingRepository implements BillingRepository {
         r.setCancelAtPeriodEnd(Boolean.TRUE.equals(d.getBoolean("cancelAtPeriodEnd")));
         Long last = d.getLong("lastEventCreated");
         r.setLastEventCreated(last == null ? 0L : last);
+        r.setPendingCheckoutSessionId(d.getString("pendingCheckoutSessionId"));
         r.setUpdatedAt(toInstant(d.getTimestamp("updatedAt")));
         return r;
     }

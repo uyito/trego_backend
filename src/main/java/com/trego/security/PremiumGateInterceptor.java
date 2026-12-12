@@ -35,7 +35,7 @@ public class PremiumGateInterceptor implements HandlerInterceptor {
         }
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         if (auth == null || !(auth.getPrincipal() instanceof FirebaseUserPrincipal principal)) {
-            return deny(response, HttpServletResponse.SC_UNAUTHORIZED, "Authentication required", "AUTH_005");
+            return deny(response, HttpServletResponse.SC_UNAUTHORIZED, "Authentication required", "AUTH_REQUIRED");
         }
         PremiumAccessService service = premiumAccess.getIfAvailable();
         if (service == null || !service.hasPremium(principal.getUser())) {

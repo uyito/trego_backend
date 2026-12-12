@@ -24,6 +24,10 @@ public class BillingProperties {
     private String cancelUrl = "";
     /** BILLING_PORTAL_RETURN_URL: where the customer portal's back link goes. */
     private String portalReturnUrl = "";
+    /** BILLING_ALLOW_PROMOTION_CODES: show Stripe's promotion-code box in Checkout. Off unless set to true. */
+    private boolean allowPromotionCodes = false;
+    /** CLUB_MAX_MEMBERS: most members one club can have, owner included. */
+    private int clubMaxMembers = 200;
 
     public String priceIdFor(Plan plan) {
         return switch (plan) {
@@ -71,4 +75,8 @@ public class BillingProperties {
     public void setCancelUrl(String cancelUrl) { this.cancelUrl = cancelUrl; }
     public String getPortalReturnUrl() { return portalReturnUrl; }
     public void setPortalReturnUrl(String portalReturnUrl) { this.portalReturnUrl = portalReturnUrl; }
+    public boolean isAllowPromotionCodes() { return allowPromotionCodes; }
+    public void setAllowPromotionCodes(boolean allowPromotionCodes) { this.allowPromotionCodes = allowPromotionCodes; }
+    public int getClubMaxMembers() { return clubMaxMembers; }
+    public void setClubMaxMembers(int clubMaxMembers) { this.clubMaxMembers = clubMaxMembers; }
 }

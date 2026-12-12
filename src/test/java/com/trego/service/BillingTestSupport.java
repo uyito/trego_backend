@@ -14,7 +14,7 @@ public class BillingTestSupport {
     public final FakeStripeGateway stripe = new FakeStripeGateway(props);
     public final PremiumAccessService premium = new PremiumAccessService(billing, clubs);
     public final SubscriptionService subscriptions = new SubscriptionService(props, stripe, billing, clubs, premium);
-    public final ClubService clubService = new ClubService(clubs, premium);
+    public final ClubService clubService = new ClubService(clubs, premium, props);
 
     public static BillingProperties configuredProps() {
         BillingProperties p = new BillingProperties();

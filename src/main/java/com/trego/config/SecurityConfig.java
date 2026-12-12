@@ -45,7 +45,8 @@ public class SecurityConfig {
                     "/health",
                     "/auth/**",
                     "/public/**",
-                    "/billing/webhook" // Stripe; trusted only via its signature header
+                    "/billing/webhook", // Stripe; trusted only via its signature header
+                    "/error" // so error responses keep their real status instead of 401
                 ).permitAll()
                 
                 // Admin endpoints

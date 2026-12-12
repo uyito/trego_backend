@@ -1,5 +1,6 @@
 package com.trego.service;
 
+import com.trego.config.BillingProperties;
 import com.trego.dto.billing.ClubDto;
 import com.trego.model.Club;
 import com.trego.model.User;
@@ -26,11 +27,14 @@ public class ClubService {
 
     private final ClubRepository clubRepository;
     private final PremiumAccessService premiumAccessService;
+    private final BillingProperties props;
     private final SecureRandom random = new SecureRandom();
 
-    public ClubService(ClubRepository clubRepository, PremiumAccessService premiumAccessService) {
+    public ClubService(ClubRepository clubRepository, PremiumAccessService premiumAccessService,
+                       BillingProperties props) {
         this.clubRepository = clubRepository;
         this.premiumAccessService = premiumAccessService;
+        this.props = props;
     }
 
     public ClubDto create(User owner, String name) {
@@ -64,10 +68,25 @@ public class ClubService {
             throw new BillingException(HttpStatus.NOT_FOUND, "INVALID_JOIN_CODE", "No club matches that code");
         }
         if (!club.isMember(user.getId())) {
-            clubRepository.addMember(club.getId(), user.getId());
+            if (!clubRepository.addMember(club.getId(), user.getId(), props.getClubMaxMembers())) {
+                throw new BillingException(HttpStatus.CONFLICT, "CLUB_FULL",
+                        "This club has reached its limit of " + props.getClubMaxMembers() + " members");
+            }
             club.getMemberIds().add(user.getId());
         }
         return toDto(club, user.getId());
+    }
+
+    /** The owner replaces the join code, so the old one stops working. */
+    public ClubDto rotateJoinCode(User caller, String clubId) {
+        Club club = requireMembership(caller, clubId);
+        if (!club.isOwner(caller.getId())) {
+            throw new BillingException(HttpStatus.FORBIDDEN, "NOT_CLUB_OWNER", "Only the club owner can change the join code");
+        }
+        String code = newUniqueCode();
+        clubRepository.setJoinCode(clubId, code);
+        club.setJoinCode(code);
+        return toDto(club, caller.getId());
     }
 
     /** The owner removes a member, or a member removes themself (leaves). */
@@ -85,6 +104,10 @@ public class ClubService {
             throw new BillingException(HttpStatus.NOT_FOUND, "MEMBER_NOT_FOUND", "That user is not in this club");
         }
         clubRepository.removeMember(clubId, memberId);
+        if (!self) {
+            // A removed member still knows the code; replace it so they cannot rejoin.
+            clubRepository.setJoinCode(clubId, newUniqueCode());
+        }
     }
 
     private Club requireMembership(User user, String clubId) {

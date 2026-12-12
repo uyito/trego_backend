@@ -66,6 +66,16 @@ public class ClubController {
                 clubService.join(principal.getUser(), request == null ? null : request.getCode())));
     }
 
+    @PostMapping("/{clubId}/join-code")
+    public ResponseEntity<ApiResponse<ClubDto>> rotateJoinCode(@PathVariable String clubId,
+                                                               @AuthenticationPrincipal FirebaseUserPrincipal principal) {
+        if (principal == null || principal.getUser() == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+        return ResponseEntity.ok(ApiResponse.success("Join code changed",
+                clubService.rotateJoinCode(principal.getUser(), clubId)));
+    }
+
     @DeleteMapping("/{clubId}/members/{memberId}")
     public ResponseEntity<ApiResponse<Void>> removeMember(@PathVariable String clubId, @PathVariable String memberId,
                                                           @AuthenticationPrincipal FirebaseUserPrincipal principal) {

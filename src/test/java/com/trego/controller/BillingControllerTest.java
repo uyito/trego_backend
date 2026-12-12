@@ -130,4 +130,26 @@ class BillingControllerTest extends SecuredControllerTestBase {
                 .andExpect(jsonPath("$.data.clubs[0].subscription.status").value("active"))
                 .andExpect(jsonPath("$.data.clubs[0].subscription.currentPeriodEnd").value("2027-01-12T00:00:00Z"));
     }
+
+    @Test
+    void badRequestBodiesComeBackInTheErrorEnvelope() throws Exception {
+        mvc.perform(post("/billing/checkout").with(authenticatedAs("alice"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{not json"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+        mvc.perform(post("/billing/checkout").with(authenticatedAs("alice"))
+                        .contentType(MediaType.TEXT_PLAIN).content("plan=CLUB"))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(jsonPath("$.error.code").value("UNSUPPORTED_MEDIA_TYPE"));
+    }
+
+    @Test
+    void storageFailureIs503InTheErrorEnvelope() throws Exception {
+        when(subscriptionService.getStatus(any())).thenThrow(new IllegalStateException("read billing failed"));
+        mvc.perform(get("/billing/subscription").with(authenticatedAs("alice")))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.error.code").value("FB_003"));
+    }
 }

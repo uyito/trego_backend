@@ -81,7 +81,8 @@ com.trego/
 - `JWT_SECRET`: JWT signing secret (256-bit minimum)
 - `OPENAI_API_KEY`: OpenAI API key for AI features
 - `STRIPE_SECRET_KEY`: Stripe secret key for payments
-- `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_INDIVIDUAL_MONTHLY`, `STRIPE_PRICE_CLUB_MONTHLY`, `BILLING_SUCCESS_URL`, `BILLING_CANCEL_URL`, `BILLING_PORTAL_RETURN_URL`: billing (see API_DOCUMENTATION.md, "Billing configuration")
+- `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_INDIVIDUAL_MONTHLY`, `STRIPE_PRICE_CLUB_MONTHLY`, `BILLING_SUCCESS_URL`, `BILLING_CANCEL_URL`, `BILLING_PORTAL_RETURN_URL`: billing (see API_DOCUMENTATION.md, "Billing configuration"); optional `BILLING_ALLOW_PROMOTION_CODES` (default false), `CLUB_MAX_MEMBERS` (default 200)
+- Firestore rules: `firestore.rules` (deploy with `firebase deploy --only firestore:rules`); billing/** and clubs/** are server-only
 
 ### Key Configuration Files
 - `src/main/resources/application.yml`: Main Spring configuration

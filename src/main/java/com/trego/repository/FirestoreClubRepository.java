@@ -1,6 +1,7 @@
 package com.trego.repository;
 
 import com.google.cloud.Timestamp;
+import com.google.cloud.firestore.DocumentReference;
 import com.google.cloud.firestore.DocumentSnapshot;
 import com.google.cloud.firestore.FieldValue;
 import com.google.cloud.firestore.Firestore;
@@ -63,9 +64,28 @@ public class FirestoreClubRepository implements ClubRepository {
     }
 
     @Override
-    public void addMember(String clubId, String uid) {
-        await(firestore.collection(COLLECTION).document(clubId)
-                .update("memberIds", FieldValue.arrayUnion(uid)), "add club member");
+    public boolean addMember(String clubId, String uid, int maxMembers) {
+        DocumentReference ref = firestore.collection(COLLECTION).document(clubId);
+        return await(firestore.runTransaction(tx -> {
+            DocumentSnapshot snap = tx.get(ref).get();
+            if (!snap.exists()) {
+                return false;
+            }
+            List<String> members = fromSnapshot(snap).getMemberIds();
+            if (members.contains(uid)) {
+                return true;
+            }
+            if (members.size() >= maxMembers) {
+                return false;
+            }
+            tx.update(ref, "memberIds", FieldValue.arrayUnion(uid));
+            return true;
+        }), "add club member");
+    }
+
+    @Override
+    public void setJoinCode(String clubId, String joinCode) {
+        await(firestore.collection(COLLECTION).document(clubId).update("joinCode", joinCode), "set join code");
     }
 
     @Override

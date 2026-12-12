@@ -1,0 +1,55 @@
+rules_version = '2';
+
+// Trego Firestore rules.
+//
+// The backend uses the Firebase Admin SDK, which ignores these rules. They only limit what
+// the apps can do when they talk to Firestore directly with a user's Firebase sign-in.
+//
+// What they add over the old example in config/README.md:
+//   - billing/** and clubs/** are written only by the backend. Paid status comes from
+//     Stripe's signed webhook; a phone must not be able to mark itself as paid or add
+//     itself to a club.
+//   - On users/{uid}, a person can still edit their own profile but not the fields that
+//     grant access: roles, subscriptionStatus, subscriptionId, trialEndDate.
+// Everything else keeps the old behaviour (any signed-in user), so the apps keep working.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function protectedUserFields() {
+      return ['roles', 'subscriptionStatus', 'subscriptionId', 'trialEndDate'];
+    }
+
+    // Billing state: the app reads it through GET /api/billing/subscription.
+    match /billing/{doc=**} {
+      allow read, write: if false;
+    }
+
+    // Clubs: created, joined and left through /api/clubs, which checks codes and limits.
+    match /clubs/{doc=**} {
+      allow read, write: if false;
+    }
+
+    match /users/{userId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.auth.uid == userId
+        && !request.resource.data.keys().hasAny(protectedUserFields());
+      allow update: if signedIn() && request.auth.uid == userId
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(protectedUserFields());
+      allow delete: if signedIn() && request.auth.uid == userId;
+
+      // Subcollections under a user (not the user document itself): unchanged.
+      match /{subcollection}/{doc=**} {
+        allow read, write: if signedIn();
+      }
+    }
+
+    // All other collections: unchanged from the previous rules.
+    match /{collection}/{doc=**} {
+      allow read, write: if signedIn() && !(collection in ['billing', 'clubs', 'users']);
+    }
+  }
+}
