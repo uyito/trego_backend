@@ -96,6 +96,26 @@ public class FirestoreFriendGraphRepository implements FriendGraphRepository {
     }
 
     @Override
+    public List<FriendRequest> findRequestsInvolving(String uid) {
+        try {
+            List<FriendRequest> out = new ArrayList<>(requests.findByField("toUid", uid));
+            out.addAll(requests.findByField("fromUid", uid));
+            return out;
+        } catch (ExecutionException | InterruptedException e) {
+            throw rethrow("findRequestsInvolving", e);
+        }
+    }
+
+    @Override
+    public void deleteRequest(String id) {
+        try {
+            requests.deleteById(id);
+        } catch (ExecutionException | InterruptedException e) {
+            throw rethrow("deleteRequest", e);
+        }
+    }
+
+    @Override
     public Friendship saveFriendship(Friendship friendship) {
         try {
             return friendship.getId() == null ? friendships.save(friendship) : friendships.update(friendship);

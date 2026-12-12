@@ -29,4 +29,7 @@ public interface ClubRepository {
 
     /** Atomically remove a member; no-op if absent. */
     void removeMember(String clubId, String uid);
+
+    /** Delete the club document; no-op if absent. */
+    void delete(String clubId);
 }

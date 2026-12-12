@@ -5,7 +5,9 @@ import org.springframework.stereotype.Repository;
 
 @Repository
 public class CommentRepository extends FirestoreRepository<Comment> {
+    static final String COLLECTION = "social_comments";
+
     public CommentRepository() {
-        super("social_comments", Comment::fromFirestoreMap);
+        super(COLLECTION, Comment::fromFirestoreMap);
     }
 }

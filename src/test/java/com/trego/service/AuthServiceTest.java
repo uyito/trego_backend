@@ -16,6 +16,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -134,6 +136,41 @@ class AuthServiceTest {
     void refreshRefusesWhenTokensCantBeIssued() {
         when(jwtUtil.isSecretUsable()).thenReturn(false);
         assertThatThrownBy(() -> service.refreshToken("anything")).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void openCheckoutBlocksDeletionUntilStripeWouldHaveExpiredIt() {
+        BillingRecord checkout = new BillingRecord(BillingOwnerType.USER, "erin");
+        checkout.setPendingCheckoutSessionId("cs_1");
+        checkout.setUpdatedAt(Instant.now().minus(Duration.ofHours(23)));
+        billing.records.put(checkout.documentId(), checkout);
+        assertThat(service.hasPaidPlan("erin")).isTrue();
+
+        checkout.setUpdatedAt(Instant.now().minus(Duration.ofHours(25)));
+        assertThat(service.hasPaidPlan("erin")).isFalse();
+
+        // No timestamp: the session's age is unknown, so it still blocks.
+        checkout.setUpdatedAt(null);
+        assertThat(service.hasPaidPlan("erin")).isTrue();
+
+        checkout.setPendingCheckoutSessionId(null);
+        assertThat(service.hasPaidPlan("erin")).isFalse();
+    }
+
+    @Test
+    void openCheckoutForAnOwnedClubBlocksDeletion() {
+        Club club = new Club();
+        club.setId("club2");
+        club.setOwnerId("frank");
+        club.setMemberIds(new ArrayList<>(List.of("frank", "gina")));
+        clubs.create(club);
+        BillingRecord checkout = new BillingRecord(BillingOwnerType.CLUB, "club2");
+        checkout.setPendingCheckoutSessionId("cs_2");
+        checkout.setUpdatedAt(Instant.now());
+        billing.records.put(checkout.documentId(), checkout);
+
+        assertThat(service.hasPaidPlan("frank")).isTrue();
+        assertThat(service.hasPaidPlan("gina")).isFalse();
     }
 
     @Test

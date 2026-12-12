@@ -25,6 +25,7 @@ import java.util.Optional;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -163,6 +164,18 @@ class AuthSecurityFlowTest {
     }
 
     @Test
+    void deleteAccountRefusedMidRequestByLiveBillingIsAConflict() throws Exception {
+        when(authService.hasPaidPlan("alice")).thenReturn(false);
+        doThrow(new com.trego.service.AccountDeletionService.LiveBillingException("checkout opened meanwhile"))
+                .when(authService).deleteUser("alice");
+        mvc.perform(delete("/auth/account").header("Authorization", "Bearer " + GOOD_ID_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"confirmDeletion\":\"true\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.error.code").value("DELETE_002"));
+    }
+
+    @Test
     void deleteAccountNeedsConfirmation() throws Exception {
         mvc.perform(delete("/auth/account").header("Authorization", "Bearer " + GOOD_ID_TOKEN))
                 .andExpect(status().isBadRequest());
@@ -176,6 +189,18 @@ class AuthSecurityFlowTest {
                         .contentType(MediaType.APPLICATION_JSON).content("{\"confirmDeletion\":\"true\"}"))
                 .andExpect(status().isOk());
         verify(authService).deleteUser("alice");
+    }
+
+    @Test
+    void deleteAccountFailurePartwayIsAnError() throws Exception {
+        when(authService.hasPaidPlan("alice")).thenReturn(false);
+        doThrow(new java.util.concurrent.ExecutionException("firestore down", null))
+                .when(authService).deleteUser("alice");
+        mvc.perform(delete("/auth/account").header("Authorization", "Bearer " + GOOD_ID_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"confirmDeletion\":\"true\"}"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.error.code").value("DELETE_001"));
     }
 
     @Test

@@ -84,4 +84,9 @@ public class InMemoryClubRepository implements ClubRepository {
             c.getMemberIds().remove(uid);
         }
     }
+
+    @Override
+    public synchronized void delete(String clubId) {
+        clubs.remove(clubId);
+    }
 }

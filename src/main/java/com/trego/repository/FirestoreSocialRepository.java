@@ -1,5 +1,8 @@
 package com.trego.repository;
 
+import com.google.cloud.firestore.DocumentReference;
+import com.google.cloud.firestore.FieldValue;
+import com.google.cloud.firestore.Firestore;
 import com.trego.model.Comment;
 import com.trego.model.PostReport;
 import com.trego.model.SocialPost;
@@ -9,6 +12,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Repository;
 
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
@@ -30,6 +34,9 @@ public class FirestoreSocialRepository implements SocialRepository {
     private final PostRepository posts;
     private final CommentRepository comments;
     private final ReportRepository reports;
+
+    @Autowired
+    private Firestore firestore;
 
     @Autowired
     public FirestoreSocialRepository(PostRepository posts,
@@ -81,6 +88,34 @@ public class FirestoreSocialRepository implements SocialRepository {
     }
 
     @Override
+    public List<SocialPost> findPostsByAuthor(String authorId) {
+        try {
+            return posts.findByField("authorId", authorId);
+        } catch (ExecutionException | InterruptedException e) {
+            throw rethrow("findPostsByAuthor", e);
+        }
+    }
+
+    @Override
+    public List<SocialPost> findPostsLikedBy(String uid) {
+        try {
+            return posts.findByQuery(firestore.collection(PostRepository.COLLECTION).whereArrayContains("likedBy", uid));
+        } catch (ExecutionException | InterruptedException e) {
+            throw rethrow("findPostsLikedBy", e);
+        }
+    }
+
+    @Override
+    public void removeLike(String postId, String uid) {
+        try {
+            firestore.collection(PostRepository.COLLECTION).document(postId)
+                    .update("likedBy", FieldValue.arrayRemove(uid)).get();
+        } catch (ExecutionException | InterruptedException e) {
+            throw rethrow("removeLike", e);
+        }
+    }
+
+    @Override
     public Comment saveComment(Comment comment) {
         try {
             return comment.getId() == null ? comments.save(comment) : comments.update(comment);
@@ -114,11 +149,74 @@ public class FirestoreSocialRepository implements SocialRepository {
     }
 
     @Override
+    public List<Comment> findCommentsByAuthor(String authorId) {
+        try {
+            return comments.findByField("authorId", authorId);
+        } catch (ExecutionException | InterruptedException e) {
+            throw rethrow("findCommentsByAuthor", e);
+        }
+    }
+
+    @Override
+    public void deleteComment(String id) {
+        try {
+            comments.deleteById(id);
+        } catch (ExecutionException | InterruptedException e) {
+            throw rethrow("deleteComment", e);
+        }
+    }
+
+    @Override
+    public void deleteCommentsOnPost(String postId, List<String> commentIds) {
+        DocumentReference postRef = firestore.collection(PostRepository.COLLECTION).document(postId);
+        try {
+            firestore.runTransaction(tx -> {
+                // Transactions read everything before writing.
+                boolean postExists = tx.get(postRef).get().exists();
+                List<DocumentReference> existing = new ArrayList<>();
+                for (String id : commentIds) {
+                    DocumentReference ref = firestore.collection(CommentRepository.COLLECTION).document(id);
+                    if (tx.get(ref).get().exists()) {
+                        existing.add(ref);
+                    }
+                }
+                for (DocumentReference ref : existing) {
+                    tx.delete(ref);
+                }
+                if (postExists && !existing.isEmpty()) {
+                    tx.update(postRef, "commentsCount", FieldValue.increment(-existing.size()));
+                }
+                return null;
+            }).get();
+        } catch (ExecutionException | InterruptedException e) {
+            throw rethrow("deleteCommentsOnPost", e);
+        }
+    }
+
+    @Override
     public PostReport saveReport(PostReport report) {
         try {
             return reports.save(report);
         } catch (ExecutionException | InterruptedException e) {
             throw rethrow("saveReport", e);
+        }
+    }
+
+    @Override
+    public List<PostReport> findReportsByReporter(String reporterId) {
+        try {
+            return reports.findByField("reporterId", reporterId);
+        } catch (ExecutionException | InterruptedException e) {
+            throw rethrow("findReportsByReporter", e);
+        }
+    }
+
+    @Override
+    public void deleteReport(String id) {
+        try {
+            reports.deleteById(id);
+        } catch (ExecutionException | InterruptedException e) {
+            throw rethrow("deleteReport", e);
         }
     }
 
