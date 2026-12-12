@@ -3,6 +3,9 @@ package com.trego.service;
 import com.trego.model.Challenge;
 import com.trego.repository.ChallengeActivitySource;
 import com.trego.repository.ChallengeRepository;
+import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -24,6 +27,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -42,7 +49,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * <p><b>Leaving:</b> anyone may leave until the challenge ends (afterwards the standings are
  * frozen). When the creator leaves, the longest-standing remaining participant becomes the
- * creator; when the last participant leaves, the challenge is cancelled and disappears.
+ * creator; when the last participant leaves, the challenge is cancelled and disappears. Leaving
+ * drops the leaver's self-reported progress.
+ *
+ * <p><b>Status</b> is written back whenever an endpoint reads a challenge, and by
+ * {@link #advanceStatuses()}, which {@link ChallengeStatusSweeper} runs on a schedule so the app's
+ * realtime listener sees starts and ends even when nobody opens the challenge.
  */
 @Service
 public class ChallengeService {
@@ -70,6 +82,12 @@ public class ChallengeService {
     /** Hard cap on participants, also the default when maxParticipants is not set. */
     static final int MAX_PARTICIPANTS = 100;
     static final int PUBLIC_LIST_LIMIT = 100;
+    /** Most challenges of each kind (due to start, due to end) one sweep moves on. */
+    static final int SWEEP_BATCH = 500;
+    /** Parallel activity reads for one leaderboard. */
+    static final int LEADERBOARD_READ_THREADS = 8;
+
+    private static final Logger logger = LoggerFactory.getLogger(ChallengeService.class);
 
     private static final String CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O, 1/I
     private static final int CODE_LENGTH = 8;
@@ -78,6 +96,11 @@ public class ChallengeService {
     private final ChallengeActivitySource activity;
     private final Clock clock;
     private final SecureRandom random = new SecureRandom();
+    private final ExecutorService activityReads = Executors.newFixedThreadPool(LEADERBOARD_READ_THREADS, r -> {
+        Thread t = new Thread(r, "challenge-activity-read");
+        t.setDaemon(true);
+        return t;
+    });
 
     @Autowired
     public ChallengeService(ChallengeRepository repo, ChallengeActivitySource activity) {
@@ -88,6 +111,11 @@ public class ChallengeService {
         this.repo = repo;
         this.activity = activity;
         this.clock = clock;
+    }
+
+    @PreDestroy
+    void shutdown() {
+        activityReads.shutdownNow();
     }
 
     // --- endpoints ---
@@ -171,7 +199,7 @@ public class ChallengeService {
         }
         if (includePublic) {
             Instant now = clock.instant();
-            for (Challenge c : repo.findPublic(PUBLIC_LIST_LIMIT)) {
+            for (Challenge c : repo.findPublic(now, PUBLIC_LIST_LIMIT)) {
                 if (isCancelled(c) || byId.containsKey(c.getId())) continue;
                 if (Challenge.STATUS_COMPLETED.equals(computeStatus(c, now))) continue;
                 byId.put(c.getId(), c);
@@ -184,6 +212,9 @@ public class ChallengeService {
         challenges.sort(Comparator.comparing(Challenge::getCreatedAt,
                 Comparator.nullsLast(Comparator.reverseOrder())));
         ProgressLookup progress = new ProgressLookup(uid);
+        for (Challenge c : challenges) {
+            if (c.isParticipant(uid)) progress.cover(c); // one activity read spans every window
+        }
         List<Map<String, Object>> out = new ArrayList<>();
         for (Challenge c : challenges) {
             out.add(view(c, uid, progress));
@@ -203,6 +234,7 @@ public class ChallengeService {
      * challenge is full.
      */
     public Map<String, Object> join(String uid, String name, String id, String inviteCode) {
+        requireAddressable(id);
         Instant now = clock.instant();
         String code = normalizeCode(inviteCode);
         Challenge c = repo.update(id, cur -> {
@@ -229,9 +261,10 @@ public class ChallengeService {
      * {@code left=false}. Not allowed after the end date, so final standings stay intact.
      */
     public boolean leave(String uid, String id) {
+        requireAddressable(id);
         Instant now = clock.instant();
         AtomicBoolean left = new AtomicBoolean(false);
-        repo.update(id, cur -> {
+        Challenge after = repo.update(id, cur -> {
             left.set(false);
             if (isCancelled(cur)) throw notFound();
             if (!cur.isParticipant(uid)) {
@@ -261,6 +294,9 @@ public class ChallengeService {
             left.set(true);
             return cur;
         }).orElseThrow(ChallengeService::notFound);
+        if (left.get() && !DERIVED_TYPES.contains(after.getType())) {
+            repo.deleteProgress(id, uid);
+        }
         return left.get();
     }
 
@@ -273,13 +309,12 @@ public class ChallengeService {
         }
         Map<String, Double> selfReported = DERIVED_TYPES.contains(c.getType())
                 ? Map.of() : repo.findProgress(c.getId());
+        Map<String, Double> progressByUid = DERIVED_TYPES.contains(c.getType())
+                ? derivedProgressByParticipant(c) : selfReported;
         record Entry(String userId, double progress, Instant joinedAt) {}
         List<Entry> entries = new ArrayList<>();
         for (String p : c.getParticipants()) {
-            double progress = DERIVED_TYPES.contains(c.getType())
-                    ? derivedProgress(c, activity.activities(p))
-                    : selfReported.getOrDefault(p, 0.0);
-            entries.add(new Entry(p, round2(progress), joinedAt(c, p)));
+            entries.add(new Entry(p, round2(progressByUid.getOrDefault(p, 0.0)), joinedAt(c, p)));
         }
         entries.sort(Comparator.comparingDouble(Entry::progress).reversed()
                 .thenComparing(Entry::joinedAt, Comparator.nullsLast(Comparator.naturalOrder()))
@@ -336,9 +371,56 @@ public class ChallengeService {
         return view(c, uid, lookup);
     }
 
+    /**
+     * Writes the current status of every challenge whose start or end date has passed since its
+     * status was last stored (upcoming→active, active→completed, or upcoming→completed), with a
+     * {@code lastUpdate} note. Only non-terminal challenges are read. One failing challenge doesn't
+     * stop the rest; it is retried on the next sweep. Returns how many changed.
+     */
+    public int advanceStatuses() {
+        Instant now = clock.instant();
+        int changed = 0;
+        for (Challenge c : repo.findDueForStatusChange(now, SWEEP_BATCH)) {
+            try {
+                Challenge after = withFreshStatus(c);
+                if (!after.getStatus().equals(c.getStatus())) changed++;
+            } catch (RuntimeException e) {
+                logger.warn("Could not advance status of challenge {}", c.getId(), e);
+            }
+        }
+        return changed;
+    }
+
     // --- helpers ---
 
+    /**
+     * Each participant's derived progress, reading only activity inside the challenge window and
+     * reading participants in parallel. A storage failure for anyone fails the whole leaderboard.
+     */
+    private Map<String, Double> derivedProgressByParticipant(Challenge c) {
+        Map<String, CompletableFuture<Double>> futures = new LinkedHashMap<>();
+        for (String p : c.getParticipants()) {
+            futures.put(p, CompletableFuture.supplyAsync(
+                    () -> derivedProgress(c, activity.activities(p, c.getStartDate(), c.getEndDate())),
+                    activityReads));
+        }
+        Map<String, Double> out = new HashMap<>();
+        try {
+            futures.forEach((p, f) -> out.put(p, f.join()));
+        } catch (CompletionException e) {
+            if (e.getCause() instanceof RuntimeException re) throw re;
+            throw e;
+        }
+        return out;
+    }
+
+    /** Ids Firestore can't address (blank, or containing '/') can't name a challenge. */
+    private static void requireAddressable(String id) {
+        if (id == null || id.isBlank() || id.contains("/")) throw notFound();
+    }
+
     private Challenge requireVisible(String id, String uid, String inviteCode) {
+        requireAddressable(id);
         Challenge c = repo.findById(id).orElseThrow(ChallengeService::notFound);
         String code = normalizeCode(inviteCode);
         boolean visible = !isCancelled(c)
@@ -387,23 +469,39 @@ public class ChallengeService {
         return total;
     }
 
-    /** Resolves the viewer's progress per challenge, reading their activity at most once. */
+    /**
+     * Resolves the viewer's progress per challenge. Activity is read once, for the union of the
+     * windows passed to {@link #cover} (re-read wider only if a challenge outside it comes up), and
+     * self-reported progress reads just the viewer's own progress document.
+     */
     private class ProgressLookup {
         private final String uid;
         private List<ChallengeActivitySource.Activity> activities;
+        private Instant from;
+        private Instant to;
         private final Map<String, Double> overrides = new HashMap<>();
 
         ProgressLookup(String uid) { this.uid = uid; }
 
         void override(String challengeId, double value) { overrides.put(challengeId, value); }
 
+        /** Widens the activity window to include c's, when c's progress comes from activity. */
+        void cover(Challenge c) {
+            if (!DERIVED_TYPES.contains(c.getType())) return;
+            if (from == null || c.getStartDate().isBefore(from)) from = c.getStartDate();
+            if (to == null || c.getEndDate().isAfter(to)) to = c.getEndDate();
+        }
+
         double progress(Challenge c) {
             if (overrides.containsKey(c.getId())) return overrides.get(c.getId());
             if (DERIVED_TYPES.contains(c.getType())) {
-                if (activities == null) activities = activity.activities(uid);
+                if (activities == null || c.getStartDate().isBefore(from) || c.getEndDate().isAfter(to)) {
+                    cover(c);
+                    activities = activity.activities(uid, from, to);
+                }
                 return derivedProgress(c, activities);
             }
-            return repo.findProgress(c.getId()).getOrDefault(uid, 0.0);
+            return repo.findProgress(c.getId(), uid).orElse(0.0);
         }
     }
 

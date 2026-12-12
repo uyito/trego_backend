@@ -5,6 +5,7 @@ import com.trego.repository.ChallengeRepository;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -19,6 +20,8 @@ public class InMemoryChallengeRepository implements ChallengeRepository {
     final Map<String, Challenge> challenges = new LinkedHashMap<>();
     final Map<String, Map<String, Double>> progress = new HashMap<>();
     int updateWrites = 0;
+    /** Calls to findProgress(challengeId), which reads every participant's progress. */
+    int allProgressReads = 0;
 
     @Override
     public synchronized Challenge create(Challenge challenge) {
@@ -45,11 +48,24 @@ public class InMemoryChallengeRepository implements ChallengeRepository {
     }
 
     @Override
-    public synchronized List<Challenge> findPublic(int limit) {
+    public synchronized List<Challenge> findPublic(Instant endsAfter, int limit) {
+        return challenges.values().stream()
+                .filter(c -> c.isPublic() && c.getEndDate().isAfter(endsAfter))
+                .sorted(Comparator.comparing(Challenge::getEndDate))
+                .limit(limit)
+                .map(Challenge::copy)
+                .toList();
+    }
+
+    @Override
+    public synchronized List<Challenge> findDueForStatusChange(Instant now, int limit) {
         List<Challenge> out = new ArrayList<>();
-        for (Challenge c : challenges.values()) {
-            if (c.isPublic() && out.size() < limit) out.add(c.copy());
-        }
+        challenges.values().stream()
+                .filter(c -> Challenge.STATUS_UPCOMING.equals(c.getStatus()) && !c.getStartDate().isAfter(now))
+                .limit(limit).forEach(c -> out.add(c.copy()));
+        challenges.values().stream()
+                .filter(c -> Challenge.STATUS_ACTIVE.equals(c.getStatus()) && !c.getEndDate().isAfter(now))
+                .limit(limit).forEach(c -> out.add(c.copy()));
         return out;
     }
 
@@ -71,6 +87,18 @@ public class InMemoryChallengeRepository implements ChallengeRepository {
 
     @Override
     public synchronized Map<String, Double> findProgress(String challengeId) {
+        allProgressReads++;
         return new HashMap<>(progress.getOrDefault(challengeId, Map.of()));
+    }
+
+    @Override
+    public synchronized Optional<Double> findProgress(String challengeId, String uid) {
+        return Optional.ofNullable(progress.getOrDefault(challengeId, Map.of()).get(uid));
+    }
+
+    @Override
+    public synchronized void deleteProgress(String challengeId, String uid) {
+        Map<String, Double> m = progress.get(challengeId);
+        if (m != null) m.remove(uid);
     }
 }

@@ -13,6 +13,9 @@ public interface ChallengeActivitySource {
     /** One completed activity: when it happened and how far it covered (0 when not a distance activity). */
     record Activity(Instant at, double distanceKm) {}
 
-    /** All of the user's completed activities, in no particular order. */
-    List<Activity> activities(String uid);
+    /**
+     * The user's completed activities that happened in {@code [from, to)}, in no particular order.
+     * Callers still filter by the exact window, so an implementation may return a few extra.
+     */
+    List<Activity> activities(String uid, Instant from, Instant to);
 }

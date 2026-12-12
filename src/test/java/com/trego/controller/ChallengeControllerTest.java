@@ -98,13 +98,25 @@ class ChallengeControllerTest extends SecuredControllerTestBase {
     }
 
     @Test
-    void listDefaultsToOwnChallenges() throws Exception {
-        when(service.list("alice", false)).thenReturn(List.of(CHALLENGE));
+    void listWithoutIsPublicIncludesPublicLikeTheAppExpects() throws Exception {
+        // ChallengesScreen calls getChallenges() with no isPublic and fills "Available" from it.
+        when(service.list("alice", true)).thenReturn(List.of(CHALLENGE));
 
         mvc.perform(get("/social/challenges").with(authenticatedAs("alice")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.challenges[0].id").value("c1"));
+        verify(service).list("alice", true);
+    }
+
+    @Test
+    void listWithIsPublicFalseIsOwnChallengesOnly() throws Exception {
+        when(service.list("alice", false)).thenReturn(List.of(CHALLENGE));
+
+        mvc.perform(get("/social/challenges").param("isPublic", "false").with(authenticatedAs("alice")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.challenges[0].id").value("c1"));
+        verify(service).list("alice", false);
     }
 
     @Test

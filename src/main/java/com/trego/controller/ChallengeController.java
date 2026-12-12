@@ -53,13 +53,18 @@ public class ChallengeController {
         return ResponseEntity.ok(ok("challenge", challenge));
     }
 
+    /**
+     * Without {@code isPublic} the joinable public challenges are included, because the app's
+     * ChallengesScreen calls this with no parameter and builds its "Available" tab from the public
+     * ones the user isn't in. {@code isPublic=false} returns only the caller's own challenges.
+     */
     @GetMapping
     public ResponseEntity<Map<String, Object>> list(
             @RequestParam(required = false) Boolean isPublic,
             @AuthenticationPrincipal FirebaseUserPrincipal principal) {
         if (unauthenticated(principal)) return unauthorized();
         List<Map<String, Object>> challenges =
-                service.list(principal.getFirebaseUid(), Boolean.TRUE.equals(isPublic));
+                service.list(principal.getFirebaseUid(), isPublic == null || isPublic);
         return ResponseEntity.ok(ok("challenges", challenges));
     }
 

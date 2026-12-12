@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpStatus;
 
 import java.time.Clock;
@@ -15,9 +16,12 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -30,6 +34,8 @@ class ChallengeServiceTest {
     private InMemoryChallengeRepository repo;
     private MutableClock clock;
     private Map<String, List<Activity>> activities;
+    /** Every activity read: uid, from, to. Synchronized because leaderboards read in parallel. */
+    private List<List<Object>> activityReads;
     private ChallengeService service;
 
     @BeforeEach
@@ -37,7 +43,12 @@ class ChallengeServiceTest {
         repo = new InMemoryChallengeRepository();
         clock = new MutableClock(T0);
         activities = new HashMap<>();
-        service = new ChallengeService(repo, uid -> activities.getOrDefault(uid, List.of()), clock);
+        activityReads = Collections.synchronizedList(new ArrayList<>());
+        // Returns everything, ignoring the window, so the service's own window filter is tested too.
+        service = new ChallengeService(repo, (uid, from, to) -> {
+            activityReads.add(List.of(uid, from, to));
+            return activities.getOrDefault(uid, List.of());
+        }, clock);
     }
 
     // --- create ---
@@ -306,6 +317,137 @@ class ChallengeServiceTest {
         assertThat(repo.challenges.get(id).getLastUpdate()).isEqualTo("Challenge has started");
     }
 
+    @Test
+    void publicListSkipsEndedChallengesSoJoinableOnesFit() {
+        Map<String, Object> shortOne = body("workouts", 1, 1, true);
+        for (int i = 0; i < ChallengeService.PUBLIC_LIST_LIMIT; i++) {
+            service.create("alice", "Alice", shortOne);
+        }
+        clock.advance(Duration.ofDays(2));
+        String joinable = createPublic("alice");
+
+        assertThat(ids(service.list("bob", true))).containsExactly(joinable);
+    }
+
+    @Test
+    void listReadsOnlyTheViewersOwnProgress() {
+        String id = (String) service.create("alice", "Alice", body("steps", 10000, 7, true)).get("id");
+        service.join("bob", "Bob", id, null);
+        service.reportProgress("alice", id, 300);
+        service.reportProgress("bob", id, 900);
+        int before = repo.allProgressReads;
+
+        Map<String, Object> view = service.list("alice", true).get(0);
+
+        assertThat(view.get("userProgress")).isEqualTo(300.0);
+        assertThat(repo.allProgressReads).isEqualTo(before);
+    }
+
+    @Test
+    void listReadsViewersActivityOnceAcrossChallengeWindows() {
+        String early = createPublic("alice");
+        Map<String, Object> later = body("distance", 10, 7, true);
+        later.put("startDate", "2027-01-15");
+        String lateId = (String) service.create("alice", "Alice", later).get("id");
+        activityReads.clear();
+
+        service.list("alice", false);
+
+        assertThat(activityReads).hasSize(1);
+        assertThat(activityReads.get(0)).containsExactly("alice",
+                repo.challenges.get(early).getStartDate(), repo.challenges.get(lateId).getEndDate());
+    }
+
+    @Test
+    void leaveDeletesTheLeaversSelfReportedProgress() {
+        String id = (String) service.create("alice", "Alice", body("steps", 10000, 7, true)).get("id");
+        service.join("bob", "Bob", id, null);
+        service.reportProgress("bob", id, 5000);
+
+        assertThat(service.leave("bob", id)).isTrue();
+
+        assertThat(repo.findProgress(id, "bob")).isEmpty();
+        service.join("bob", "Bob", id, null);
+        assertThat(service.get("bob", id, null).get("userProgress")).isEqualTo(0.0);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "  ", "a/b", "/"})
+    void malformedIdsAreNotFound(String id) {
+        assertError(() -> service.get("alice", id, null), HttpStatus.NOT_FOUND, "CHALLENGE_NOT_FOUND");
+        assertError(() -> service.join("alice", "Alice", id, null), HttpStatus.NOT_FOUND, "CHALLENGE_NOT_FOUND");
+        assertError(() -> service.leave("alice", id), HttpStatus.NOT_FOUND, "CHALLENGE_NOT_FOUND");
+        assertError(() -> service.leaderboard("alice", id), HttpStatus.NOT_FOUND, "CHALLENGE_NOT_FOUND");
+        assertError(() -> service.reportProgress("alice", id, 1), HttpStatus.NOT_FOUND, "CHALLENGE_NOT_FOUND");
+    }
+
+    // --- scheduled status sweep ---
+
+    @Test
+    void sweepMovesStatusesOnWithoutAnyApiCall() {
+        Map<String, Object> soon = body("workouts", 5, 7, true);
+        soon.put("startDate", "2026-12-02T12:00:00Z");
+        String starting = (String) service.create("alice", "Alice", soon).get("id");
+        Map<String, Object> shortOne = body("workouts", 1, 1, true);
+        String ending = (String) service.create("alice", "Alice", shortOne).get("id");
+        Map<String, Object> skipped = body("workouts", 1, 1, true);
+        skipped.put("startDate", "2026-12-01T13:00:00Z");
+        String startsAndEnds = (String) service.create("alice", "Alice", skipped).get("id");
+        String running = createPublic("alice");
+
+        clock.advance(Duration.ofDays(1).plusHours(2));
+        assertThat(service.advanceStatuses()).isEqualTo(3);
+
+        assertThat(repo.challenges.get(starting).getStatus()).isEqualTo("active");
+        assertThat(repo.challenges.get(starting).getLastUpdate()).isEqualTo("Challenge has started");
+        assertThat(repo.challenges.get(ending).getStatus()).isEqualTo("completed");
+        assertThat(repo.challenges.get(ending).getLastUpdate()).isEqualTo("Challenge has ended");
+        assertThat(repo.challenges.get(startsAndEnds).getStatus()).isEqualTo("completed");
+        assertThat(repo.challenges.get(running).getStatus()).isEqualTo("active");
+
+        int writes = repo.updateWrites;
+        assertThat(service.advanceStatuses()).isZero();
+        assertThat(repo.updateWrites).isEqualTo(writes);
+    }
+
+    @Test
+    void sweepLeavesTerminalChallengesAlone() {
+        String cancelled = createPublic("alice");
+        service.leave("alice", cancelled);
+        String ended = (String) service.create("alice", "Alice", body("workouts", 1, 1, true)).get("id");
+        clock.advance(Duration.ofDays(2));
+        service.advanceStatuses();
+        int writes = repo.updateWrites;
+
+        clock.advance(Duration.ofDays(60));
+        assertThat(service.advanceStatuses()).isZero();
+
+        assertThat(repo.updateWrites).isEqualTo(writes);
+        assertThat(repo.challenges.get(cancelled).getStatus()).isEqualTo("cancelled");
+        assertThat(repo.challenges.get(ended).getStatus()).isEqualTo("completed");
+    }
+
+    @Test
+    void sweepCarriesOnPastAChallengeThatFailsToSave() {
+        Map<String, Object> shortOne = body("workouts", 1, 1, true);
+        String first = (String) service.create("alice", "Alice", shortOne).get("id");
+        String second = (String) service.create("alice", "Alice", shortOne).get("id");
+        InMemoryChallengeRepository failing = new InMemoryChallengeRepository() {
+            @Override
+            public synchronized Optional<Challenge> update(String id, UnaryOperator<Challenge> mutator) {
+                if (id.equals(first)) throw new IllegalStateException("write failed");
+                return super.update(id, mutator);
+            }
+        };
+        failing.challenges.putAll(repo.challenges);
+        ChallengeService sweeping = new ChallengeService(failing, (uid, from, to) -> List.of(), clock);
+        clock.advance(Duration.ofDays(2));
+
+        assertThat(sweeping.advanceStatuses()).isEqualTo(1);
+        assertThat(failing.challenges.get(second).getStatus()).isEqualTo("completed");
+        assertThat(failing.challenges.get(first).getStatus()).isEqualTo("active");
+    }
+
     // --- progress & leaderboard ---
 
     @Test
@@ -334,6 +476,39 @@ class ChallengeServiceTest {
         @SuppressWarnings("unchecked")
         Map<String, Object> challenge = (Map<String, Object>) result.get("challenge");
         assertThat(challenge.get("userProgress")).isEqualTo(2.0);
+    }
+
+    @Test
+    void leaderboardReadsEachParticipantOnlyForTheChallengeWindow() {
+        String id = createPublic("alice");
+        service.join("bob", "Bob", id, null);
+        service.join("carol", "Carol", id, null);
+        Challenge c = repo.challenges.get(id);
+        activityReads.clear();
+
+        rows(service.leaderboard("alice", id));
+
+        List<List<Object>> participantReads = new ArrayList<>(activityReads);
+        // Three participant reads, plus the viewer's own for the challenge view.
+        assertThat(participantReads).hasSize(4);
+        assertThat(participantReads).allSatisfy(r -> {
+            assertThat(r.get(1)).isEqualTo(c.getStartDate());
+            assertThat(r.get(2)).isEqualTo(c.getEndDate());
+        });
+        assertThat(participantReads).extracting(r -> r.get(0)).contains("alice", "bob", "carol");
+    }
+
+    @Test
+    void leaderboardStorageFailureSurfacesUnwrapped() {
+        String id = createPublic("alice");
+        service.join("bob", "Bob", id, null);
+        ChallengeService failing = new ChallengeService(repo, (uid, from, to) -> {
+            if (uid.equals("bob")) throw new IllegalStateException("read sessions failed");
+            return List.of();
+        }, clock);
+
+        assertThatThrownBy(() -> failing.leaderboard("alice", id))
+                .isInstanceOf(IllegalStateException.class).hasMessage("read sessions failed");
     }
 
     @Test

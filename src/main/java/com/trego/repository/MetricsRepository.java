@@ -4,7 +4,9 @@ import com.trego.dto.MetricsSnapshotDto;
 import com.trego.dto.WeeklyGoalDto;
 import com.trego.model.RunRecord;
 
+import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -17,6 +19,16 @@ import java.util.Optional;
 public interface MetricsRepository {
     /** Return all runs for a user, ordered by startTime ASC. */
     List<RunRecord> readRuns(String uid);
+
+    /** Runs whose startTime is in {@code [from, to)}, oldest first. */
+    default List<RunRecord> readRunsBetween(String uid, Instant from, Instant to) {
+        List<RunRecord> out = new ArrayList<>();
+        for (RunRecord r : readRuns(uid)) {
+            Instant at = r.getStartTime();
+            if (at != null && !at.isBefore(from) && at.isBefore(to)) out.add(r);
+        }
+        return out;
+    }
 
     /** Count of runs in users/{uid}/runs/. Used for runCountAtCompute sanity check. */
     int countRuns(String uid);

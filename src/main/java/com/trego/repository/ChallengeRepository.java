@@ -17,13 +17,24 @@ public interface ChallengeRepository {
     /** Stores a new challenge, assigning an id if it has none. */
     Challenge create(Challenge challenge);
 
+    /** Empty when there is no such challenge, including for ids Firestore can't address. */
     Optional<Challenge> findById(String id);
 
     /** Challenges whose participants contain uid. */
     List<Challenge> findByParticipant(String uid);
 
-    /** Up to limit public challenges, any status. */
-    List<Challenge> findPublic(int limit);
+    /**
+     * Up to limit public challenges whose endDate is after {@code endsAfter}, soonest-ending first.
+     * May include cancelled ones; callers filter those.
+     */
+    List<Challenge> findPublic(Instant endsAfter, int limit);
+
+    /**
+     * Challenges whose stored status is out of date at {@code now}: {@code upcoming} with
+     * startDate &lt;= now, and {@code active} with endDate &lt;= now (up to limit of each). Terminal
+     * statuses (completed, cancelled) are never returned.
+     */
+    List<Challenge> findDueForStatusChange(Instant now, int limit);
 
     /**
      * Atomically read-modify-write one challenge. The mutator receives the current state and
@@ -39,4 +50,10 @@ public interface ChallengeRepository {
 
     /** Self-reported progress for a challenge, keyed by uid. */
     Map<String, Double> findProgress(String challengeId);
+
+    /** One participant's self-reported progress, if they have reported any. */
+    Optional<Double> findProgress(String challengeId, String uid);
+
+    /** Removes a participant's self-reported progress (no-op when there is none). */
+    void deleteProgress(String challengeId, String uid);
 }

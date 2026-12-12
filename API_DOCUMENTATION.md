@@ -661,11 +661,27 @@ between `startDate` and `endDate`:
   `POST /progress` below.
 
 **Status** is `upcoming` (before `startDate`), `active`, or `completed` (from `endDate`). Status
-changes are written back to the challenge document so the realtime listener sees them.
+changes are written back to the challenge document, with a `lastUpdate` note ("Challenge has
+started" / "Challenge has ended"), so the realtime listener sees them. They are written when an
+endpoint reads the challenge and also by a scheduled sweep, so they happen even if nobody opens
+the challenge: every `challenges.status-sweep-interval` (ISO-8601 duration, env
+`CHALLENGE_STATUS_SWEEP_INTERVAL`, default `PT15M`) the backend moves on `upcoming` challenges whose
+`startDate` has passed and `active` ones whose `endDate` has passed (completed and cancelled ones
+are never read). `CHALLENGE_STATUS_SWEEP_ENABLED=false` turns it off. Running several instances
+is safe: each change is a transaction that re-checks the status.
+
+**Firestore indexes.** The public list and the sweep need composite indexes on `challenges`:
+`(isPublic, endDate)`, `(status, startDate)` and `(status, endDate)`. The app's realtime listener
+(`participants array-contains` + `status ==`) uses `(participants, status)`. All four are in
+`firestore.indexes.json` at the repo root, referenced from `firebase.json`; deploy them with
+`firebase deploy --only firestore:indexes` before this backend goes live, otherwise those queries
+fail with `FAILED_PRECONDITION` (the list answers `503 STORAGE_UNAVAILABLE`).
 
 **Visibility.** A challenge is visible to its participants, to everyone if `isPublic` is `true`,
 and to anyone who has its `inviteCode` if it is private. Otherwise every endpoint answers
-`404 CHALLENGE_NOT_FOUND`, so private challenges don't reveal that they exist.
+`404 CHALLENGE_NOT_FOUND`, so private challenges don't reveal that they exist. An `{id}` that
+can't name a challenge (blank, containing `/`, or otherwise rejected by Firestore) is also
+`404 CHALLENGE_NOT_FOUND`.
 
 ### Challenge object
 ```json
@@ -731,11 +747,16 @@ The creator joins automatically.
 `400 INVALID_MAX_PARTICIPANTS`, `400 INVALID_REQUEST` (body is not valid JSON).
 
 ### 2. List Challenges
-**GET** `/api/social/challenges?isPublic=true` (authenticated)
+**GET** `/api/social/challenges?isPublic=false` (authenticated)
 
-Without `isPublic=true`: the challenges the caller is in, in any status (so ended ones show as
-`completed`). With `isPublic=true`: those plus public challenges the caller can still join
-(`upcoming` or `active`, up to 100). Newest first.
+- `isPublic` missing or `true`: the challenges the caller is in, in any status (so ended ones show
+  as `completed`), plus public challenges the caller can still join (`upcoming` or `active`; the
+  100 ending soonest, so ended ones never crowd them out). Missing defaults to `true` because the
+  app's ChallengesScreen calls this without `isPublic` and builds its "Available" tab from public
+  challenges with `isParticipating: false`.
+- `isPublic=false`: only the challenges the caller is in.
+
+Newest first.
 
 **Response (200 OK):** `{ "success": true, "challenges": [ ...challenge objects... ] }`
 
@@ -767,7 +788,8 @@ changes nothing.
 Leaving a challenge you are not in succeeds with `left: false`. Nobody can leave after the end
 date, so final standings stay intact. If the creator leaves, the participant who joined earliest
 becomes the creator. If the last participant leaves, the challenge is cancelled and disappears
-from every endpoint.
+from every endpoint. Leaving deletes the leaver's self-reported progress, so rejoining starts
+from 0.
 
 **Response (200 OK):** `{ "success": true, "left": true }`
 

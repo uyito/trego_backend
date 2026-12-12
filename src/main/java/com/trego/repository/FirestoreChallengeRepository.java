@@ -27,6 +27,9 @@ import java.util.function.UnaryOperator;
  * participants through the app's realtime listener, written only here); self-reported progress
  * lives in {@code challenge_progress/{challengeId}_{uid}}, which clients cannot read or write.
  * Storage failures surface as {@link IllegalStateException}, like {@link FirestoreClubRepository}.
+ *
+ * <p>{@link #findPublic} and {@link #findDueForStatusChange} need the composite indexes in
+ * {@code firestore.indexes.json} at the repo root.
  */
 @Repository
 public class FirestoreChallengeRepository implements ChallengeRepository {
@@ -53,25 +56,44 @@ public class FirestoreChallengeRepository implements ChallengeRepository {
 
     @Override
     public Optional<Challenge> findById(String id) {
-        DocumentSnapshot snap = await(firestore.collection(COLLECTION).document(id).get(), "read challenge");
+        DocumentReference ref = ref(id);
+        if (ref == null) return Optional.empty();
+        DocumentSnapshot snap = await(ref.get(), "read challenge");
         return snap.exists() ? Optional.of(fromSnapshot(snap)) : Optional.empty();
     }
 
     @Override
     public List<Challenge> findByParticipant(String uid) {
+        return all(await(firestore.collection(COLLECTION)
+                .whereArrayContains("participants", uid).get(), "find challenges by participant"));
+    }
+
+    /** Index: isPublic ASC, endDate ASC. */
+    @Override
+    public List<Challenge> findPublic(Instant endsAfter, int limit) {
         QuerySnapshot snap = await(firestore.collection(COLLECTION)
-                .whereArrayContains("participants", uid).get(), "find challenges by participant");
-        List<Challenge> out = new ArrayList<>();
-        for (DocumentSnapshot d : snap.getDocuments()) {
-            out.add(fromSnapshot(d));
-        }
+                .whereEqualTo("isPublic", true)
+                .whereGreaterThan("endDate", ts(endsAfter))
+                .orderBy("endDate")
+                .limit(limit).get(), "find public challenges");
+        return all(snap);
+    }
+
+    /** Indexes: status ASC + startDate ASC, and status ASC + endDate ASC. */
+    @Override
+    public List<Challenge> findDueForStatusChange(Instant now, int limit) {
+        List<Challenge> out = all(await(firestore.collection(COLLECTION)
+                .whereEqualTo("status", Challenge.STATUS_UPCOMING)
+                .whereLessThanOrEqualTo("startDate", ts(now))
+                .limit(limit).get(), "find challenges due to start"));
+        out.addAll(all(await(firestore.collection(COLLECTION)
+                .whereEqualTo("status", Challenge.STATUS_ACTIVE)
+                .whereLessThanOrEqualTo("endDate", ts(now))
+                .limit(limit).get(), "find challenges due to end")));
         return out;
     }
 
-    @Override
-    public List<Challenge> findPublic(int limit) {
-        QuerySnapshot snap = await(firestore.collection(COLLECTION)
-                .whereEqualTo("isPublic", true).limit(limit).get(), "find public challenges");
+    private static List<Challenge> all(QuerySnapshot snap) {
         List<Challenge> out = new ArrayList<>();
         for (DocumentSnapshot d : snap.getDocuments()) {
             out.add(fromSnapshot(d));
@@ -81,7 +103,8 @@ public class FirestoreChallengeRepository implements ChallengeRepository {
 
     @Override
     public Optional<Challenge> update(String id, UnaryOperator<Challenge> mutator) {
-        DocumentReference ref = firestore.collection(COLLECTION).document(id);
+        DocumentReference ref = ref(id);
+        if (ref == null) return Optional.empty();
         try {
             return firestore.runTransaction(tx -> {
                 DocumentSnapshot snap = tx.get(ref).get();
@@ -118,7 +141,7 @@ public class FirestoreChallengeRepository implements ChallengeRepository {
         m.put("uid", uid);
         m.put("value", value);
         m.put("updatedAt", ts(at));
-        await(firestore.collection(PROGRESS_COLLECTION).document(challengeId + "_" + uid).set(m), "save progress");
+        await(firestore.collection(PROGRESS_COLLECTION).document(progressId(challengeId, uid)).set(m), "save progress");
     }
 
     @Override
@@ -134,6 +157,36 @@ public class FirestoreChallengeRepository implements ChallengeRepository {
             }
         }
         return out;
+    }
+
+    @Override
+    public Optional<Double> findProgress(String challengeId, String uid) {
+        DocumentSnapshot d = await(firestore.collection(PROGRESS_COLLECTION)
+                .document(progressId(challengeId, uid)).get(), "read progress");
+        return d.exists() && d.get("value") instanceof Number n ? Optional.of(n.doubleValue()) : Optional.empty();
+    }
+
+    @Override
+    public void deleteProgress(String challengeId, String uid) {
+        await(firestore.collection(PROGRESS_COLLECTION).document(progressId(challengeId, uid)).delete(),
+                "delete progress");
+    }
+
+    private static String progressId(String challengeId, String uid) {
+        return challengeId + "_" + uid;
+    }
+
+    /**
+     * The challenge's document, or null when Firestore can't address the id (blank, contains '/',
+     * reserved name...): it throws IllegalArgumentException for those, which would otherwise be a 500.
+     */
+    private DocumentReference ref(String id) {
+        if (id == null || id.isBlank()) return null;
+        try {
+            return firestore.collection(COLLECTION).document(id);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     private static <T> T await(ApiFuture<T> future, String what) {
