@@ -160,6 +160,39 @@ class AuthServiceTest {
     }
 
     @Test
+    void laterSyncReplacesPlaceholderNameWithTokenName() throws Exception {
+        User existing = user("newbie", true);
+        existing.setFirstName("User");
+        existing.setLastName("");
+        when(userRepository.findById("newbie")).thenReturn(Optional.of(existing));
+        FirebaseToken token = mock(FirebaseToken.class);
+        when(token.getUid()).thenReturn("newbie");
+        when(token.getName()).thenReturn("Ada  Lovelace");
+
+        service.syncFirebaseUser(token);
+
+        assertThat(existing.getFirstName()).isEqualTo("Ada");
+        assertThat(existing.getLastName()).isEqualTo("Lovelace");
+        verify(userRepository).update(existing);
+    }
+
+    @Test
+    void laterSyncKeepsARealName() throws Exception {
+        User existing = user("named", true);
+        existing.setFirstName("Grace");
+        existing.setLastName("Hopper");
+        when(userRepository.findById("named")).thenReturn(Optional.of(existing));
+        FirebaseToken token = mock(FirebaseToken.class);
+        when(token.getUid()).thenReturn("named");
+        when(token.getName()).thenReturn("Someone Else");
+
+        service.syncFirebaseUser(token);
+
+        assertThat(existing.getFirstName()).isEqualTo("Grace");
+        assertThat(existing.getLastName()).isEqualTo("Hopper");
+    }
+
+    @Test
     void userWrittenByTheAppDeserializes() {
         // users/{uid} as the Flutter app writes it on sign-up: server Timestamp, no "id" field.
         Map<String, Object> doc = new HashMap<>();

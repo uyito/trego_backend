@@ -13,6 +13,15 @@ public class UserRepository extends FirestoreRepository<User> {
     public UserRepository() {
         super("users", User::fromFirestoreMap);
     }
+
+    /**
+     * The app writes its own fields to users/{uid} (name, photoURL, provider,
+     * and its own createdAt). Merge so a backend login sync doesn't erase them.
+     */
+    @Override
+    protected boolean mergeOnWrite() {
+        return true;
+    }
     
     public Optional<User> findByEmail(String email) throws ExecutionException, InterruptedException {
         List<User> users = findByField("email", email);

@@ -193,6 +193,11 @@ public class AuthService {
             User user = existingUser.get();
             user.setLastLogin(LocalDateTime.now());
             user.setEmailVerified(firebaseToken.isEmailVerified());
+            // Sign-up syncs before the app sets the display name, which leaves
+            // the placeholder name. Fill it in once the token carries a name.
+            if (hasPlaceholderName(user) && name != null && !name.isBlank()) {
+                applyName(user, name);
+            }
             userRepository.update(user);
             return Optional.of(user);
         }
@@ -202,14 +207,7 @@ public class AuthService {
         user.setEmail(email);
         user.setEmailVerified(firebaseToken.isEmailVerified());
         
-        if (name != null && name.contains(" ")) {
-            String[] nameParts = name.split(" ", 2);
-            user.setFirstName(nameParts[0]);
-            user.setLastName(nameParts[1]);
-        } else {
-            user.setFirstName(name != null ? name : "User");
-            user.setLastName("");
-        }
+        applyName(user, name);
         
         user.setActive(true);
         user.setLastLogin(LocalDateTime.now());
@@ -222,6 +220,28 @@ public class AuthService {
         return Optional.of(savedUser);
     }
     
+    static final String PLACEHOLDER_FIRST_NAME = "User";
+
+    static boolean hasPlaceholderName(User user) {
+        return PLACEHOLDER_FIRST_NAME.equals(user.getFirstName())
+                && (user.getLastName() == null || user.getLastName().isEmpty());
+    }
+
+    static void applyName(User user, String name) {
+        String trimmed = name == null ? "" : name.trim();
+        if (trimmed.isEmpty()) {
+            user.setFirstName(PLACEHOLDER_FIRST_NAME);
+            user.setLastName("");
+        } else if (trimmed.contains(" ")) {
+            String[] nameParts = trimmed.split("\\s+", 2);
+            user.setFirstName(nameParts[0]);
+            user.setLastName(nameParts[1]);
+        } else {
+            user.setFirstName(trimmed);
+            user.setLastName("");
+        }
+    }
+
     public String refreshToken(String refreshToken) throws ExecutionException, InterruptedException {
         logger.info("Refreshing access token");
         if (!jwtUtil.isSecretUsable()) {
