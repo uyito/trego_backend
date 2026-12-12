@@ -44,15 +44,17 @@ public class SecurityConfig {
                     "/actuator/**",
                     "/health",
                     "/auth/**",
-                    "/public/**"
+                    "/public/**",
+                    "/billing/webhook", // Stripe; trusted only via its signature header
+                    "/error" // so error responses keep their real status instead of 401
                 ).permitAll()
                 
                 // Admin endpoints
                 .requestMatchers("/admin/**").hasRole("ADMIN")
                 
-                // AI Coach endpoints require premium access
-                .requestMatchers("/ai-coach/**").hasAnyRole("PREMIUM", "PREMIUM_PLUS", "ADMIN")
-                
+                // Premium features (e.g. /ai-coach/**) are gated by @PremiumRequired,
+                // which checks the caller's subscription, not a role.
+
                 // Everything else requires authentication
                 .anyRequest().authenticated()
             )

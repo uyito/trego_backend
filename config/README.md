@@ -37,27 +37,25 @@ Make sure these services are enabled in your Firebase project:
 
 ## Firestore Security Rules
 
-Update your Firestore security rules to allow authenticated access:
+The rules are in `firestore.rules` at the repository root. Deploy them with the Firebase CLI:
 
-```javascript
-rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    // Allow authenticated users to read/write their own data
-    match /users/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
-    }
-    
-    match /userProfiles/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
-    }
-    
-    // Add more specific rules as needed
-    match /{document=**} {
-      allow read, write: if request.auth != null;
-    }
-  }
-}
+```bash
+firebase deploy --only firestore:rules --project <your-firebase-project-id>
+```
+
+They keep `billing/**` and `clubs/**` server-only and stop a user from changing `roles`,
+`subscriptionStatus`, `subscriptionId` or `trialEndDate` on their own `users/{uid}` document,
+so nobody can mark themselves as paid from the app. Other collections keep the earlier
+behaviour (any signed-in user). The backend uses the Admin SDK, which is not affected by rules.
+
+Do not use a catch-all `match /{document=**} { allow read, write: if request.auth != null; }`:
+Firestore allows a request if any matching rule allows it, so a catch-all like that overrides
+every restriction above.
+
+To check the rules locally against the Firestore emulator:
+
+```bash
+cd config/firestore-rules-test && npm install && npm test
 ```
 
 ## Testing Firebase Connection

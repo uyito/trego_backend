@@ -37,8 +37,18 @@ openai:
   api-key: ${OPENAI_API_KEY:}
   model: ${OPENAI_MODEL:gpt-3.5-turbo}
 
-stripe:
-  secret-key: ${STRIPE_SECRET_KEY:}
+# Billing (Stripe). Every value comes from the environment; nothing is hard-coded.
+# Use sk_test_/test-mode price IDs until going live. See API_DOCUMENTATION.md "Billing".
+billing:
+  stripe-secret-key: ${STRIPE_SECRET_KEY:}
+  stripe-webhook-secret: ${STRIPE_WEBHOOK_SECRET:}
+  price-individual-monthly: ${STRIPE_PRICE_INDIVIDUAL_MONTHLY:}
+  price-club-monthly: ${STRIPE_PRICE_CLUB_MONTHLY:}
+  success-url: ${BILLING_SUCCESS_URL:}
+  cancel-url: ${BILLING_CANCEL_URL:}
+  portal-return-url: ${BILLING_PORTAL_RETURN_URL:}
+  allow-promotion-codes: ${BILLING_ALLOW_PROMOTION_CODES:false}
+  club-max-members: ${CLUB_MAX_MEMBERS:200}
 
 # CORS Configuration
 cors:
