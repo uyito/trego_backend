@@ -186,6 +186,13 @@ class AuthSecurityFlowTest {
     }
 
     @Test
+    void refreshWhenJwtSigningIsDisabledIsServiceUnavailable() throws Exception {
+        when(authService.refreshToken("r")).thenThrow(new IllegalStateException("no secret"));
+        mvc.perform(post("/auth/refresh").contentType(MediaType.APPLICATION_JSON).content("{\"refreshToken\":\"r\"}"))
+                .andExpect(status().isServiceUnavailable());
+    }
+
+    @Test
     void registerWhenJwtSigningIsDisabledIsServiceUnavailable() throws Exception {
         when(authService.registerUser(any())).thenThrow(new IllegalStateException("no secret"));
         mvc.perform(post("/auth/register").contentType(MediaType.APPLICATION_JSON)

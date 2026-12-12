@@ -71,6 +71,15 @@ public abstract class BaseEntity {
         this.updatedAt = updatedAt;
     }
     
+    /** Like timestampToLocalDateTime, but null (not "now") for a value it can't read. */
+    protected static LocalDateTime timestampOrNull(Object timestamp) {
+        if (timestamp instanceof Timestamp || timestamp instanceof Long || timestamp instanceof LocalDateTime
+                || timestamp instanceof java.util.Map) {
+            return timestampToLocalDateTime(timestamp);
+        }
+        return null;
+    }
+
     private static int numberOr(Object value) {
         return value instanceof Number n ? n.intValue() : 0;
     }

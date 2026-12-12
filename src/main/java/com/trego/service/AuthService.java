@@ -159,16 +159,26 @@ public class AuthService {
      * A plan set to cancel at period end still counts until that period ends.
      */
     public boolean hasPaidPlan(String userId) {
-        if (billingRepository.find(BillingOwnerType.USER, userId).map(BillingRecord::isEntitled).orElse(false)) {
+        if (billingRepository.find(BillingOwnerType.USER, userId).map(AuthService::stillBilling).orElse(false)) {
             return true;
         }
         for (Club club : clubRepository.findByMember(userId)) {
             if (club.isOwner(userId) && billingRepository.find(BillingOwnerType.CLUB, club.getId())
-                    .map(BillingRecord::isEntitled).orElse(false)) {
+                    .map(AuthService::stillBilling).orElse(false)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /** Entitled, or a Stripe subscription still attached that could charge again (e.g. unpaid, incomplete). */
+    private static boolean stillBilling(BillingRecord record) {
+        if (record.isEntitled()) {
+            return true;
+        }
+        String status = record.getStatus();
+        return record.getStripeSubscriptionId() != null
+                && !"canceled".equals(status) && !"incomplete_expired".equals(status);
     }
     
     public Optional<User> syncFirebaseUser(FirebaseToken firebaseToken) throws ExecutionException, InterruptedException {
@@ -214,6 +224,9 @@ public class AuthService {
     
     public String refreshToken(String refreshToken) throws ExecutionException, InterruptedException {
         logger.info("Refreshing access token");
+        if (!jwtUtil.isSecretUsable()) {
+            throw new IllegalStateException("JWT signing is disabled: JWT_SECRET is not configured");
+        }
         
         if (!jwtUtil.isRefreshToken(refreshToken) || jwtUtil.isTokenExpired(refreshToken)) {
             throw new IllegalArgumentException("Invalid or expired refresh token");

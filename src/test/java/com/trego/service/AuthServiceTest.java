@@ -131,6 +131,35 @@ class AuthServiceTest {
     }
 
     @Test
+    void refreshRefusesWhenTokensCantBeIssued() {
+        when(jwtUtil.isSecretUsable()).thenReturn(false);
+        assertThatThrownBy(() -> service.refreshToken("anything")).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void unpaidSubscriptionStillBlocksDeletion() {
+        BillingRecord unpaid = new BillingRecord(BillingOwnerType.USER, "dan");
+        unpaid.setStatus("unpaid");
+        unpaid.setStripeSubscriptionId("sub_1");
+        billing.records.put(unpaid.documentId(), unpaid);
+        assertThat(service.hasPaidPlan("dan")).isTrue();
+
+        unpaid.setStatus("canceled");
+        assertThat(service.hasPaidPlan("dan")).isFalse();
+    }
+
+    @Test
+    void oldBeanStyleDatesAndUnknownTypesAreHandled() {
+        Map<String, Object> doc = new HashMap<>();
+        doc.put("id", "erin");
+        doc.put("lastLogin", Map.of("year", 2026, "monthValue", 3, "dayOfMonth", 4, "hour", 5, "minute", 6));
+        doc.put("trialEndDate", "2026-01-01T00:00:00");
+        User u = User.fromFirestoreMap(doc);
+        assertThat(u.getLastLogin()).isEqualTo(java.time.LocalDateTime.of(2026, 3, 4, 5, 6));
+        assertThat(u.getTrialEndDate()).isNull();
+    }
+
+    @Test
     void userWrittenByTheAppDeserializes() {
         // users/{uid} as the Flutter app writes it on sign-up: server Timestamp, no "id" field.
         Map<String, Object> doc = new HashMap<>();

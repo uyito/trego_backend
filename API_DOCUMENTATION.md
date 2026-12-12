@@ -56,6 +56,7 @@ Register a new user account with email and password.
 
 **Error Responses:**
 - `400 Bad Request`: Invalid input data or email already exists
+- `503 AUTH_008`: server `JWT_SECRET` not configured (nothing is created)
 - `500 Internal Server Error`: Firebase or server error
 
 ---
@@ -99,9 +100,9 @@ proves it. The server never accepts an email and password on their own.
 ```
 
 **Error Responses:**
-- `401 Unauthorized`: Invalid credentials
-- `403 Forbidden`: Account disabled or email not verified
-- `400 Bad Request`: Invalid input format
+- `401 AUTH_007`: no `idToken` in the request
+- `401 AUTH_001`: invalid or expired ID token, or the account is disabled
+- `503 AUTH_008`: server `JWT_SECRET` not configured
 
 ---
 
@@ -164,15 +165,14 @@ Get a new access token using refresh token.
   "message": "Token refreshed successfully",
   "data": {
     "accessToken": "new_jwt_access_token",
-    "refreshToken": "new_jwt_refresh_token",
     "expiresIn": 86400000
   }
 }
 ```
 
 **Error Responses:**
-- `401 Unauthorized`: Invalid or expired refresh token
-- `403 Forbidden`: Refresh token revoked
+- `401 AUTH_004`: Invalid or expired refresh token (the same refresh token stays valid until it expires; no rotation)
+- `503 AUTH_008`: server `JWT_SECRET` not configured
 
 ---
 
