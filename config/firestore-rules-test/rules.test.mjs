@@ -14,7 +14,7 @@ await env.withSecurityRulesDisabled(async (ctx) => {
   await setDoc(doc(db, 'clubs/c1'), { ownerId: 'bob', memberIds: ['bob'], joinCode: 'ABCD2345' });
   await setDoc(doc(db, 'runs/r1'), { userId: 'alice' });
   await setDoc(doc(db, 'users/bob'), { firstName: 'Bob', email: 'bob@example.com', phoneNumber: '+15550000' });
-  await setDoc(doc(db, 'users/bob/runs/br1'), { route: [[47.6, -122.3]] });
+  await setDoc(doc(db, 'users/bob/runs/br1'), { route: [{ lat: 47.6, lng: -122.3 }] });
   await setDoc(doc(db, 'userProfiles/bob'), { medicalConditions: ['x'] });
   await setDoc(doc(db, 'social_posts/p1'), { authorId: 'bob', visibility: 'private' });
   await setDoc(doc(db, 'usernames/bob'), { uid: 'bob' });
