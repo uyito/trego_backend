@@ -71,6 +71,10 @@ public abstract class BaseEntity {
         this.updatedAt = updatedAt;
     }
     
+    private static int numberOr(Object value) {
+        return value instanceof Number n ? n.intValue() : 0;
+    }
+
     protected static LocalDateTime timestampToLocalDateTime(Object timestamp) {
         if (timestamp instanceof Timestamp) {
             return ((Timestamp) timestamp).toDate().toInstant()
@@ -82,6 +86,12 @@ public abstract class BaseEntity {
                     .toLocalDateTime();
         } else if (timestamp instanceof LocalDateTime) {
             return (LocalDateTime) timestamp;
+        } else if (timestamp instanceof java.util.Map<?, ?> m && m.get("year") instanceof Number year
+                && m.get("monthValue") instanceof Number month && m.get("dayOfMonth") instanceof Number day) {
+            // Older backend writes stored LocalDateTime as a bean of its getters.
+            return LocalDateTime.of(year.intValue(), month.intValue(), day.intValue(),
+                    numberOr(m.get("hour")), numberOr(m.get("minute")), numberOr(m.get("second")),
+                    numberOr(m.get("nano")));
         }
         return LocalDateTime.now();
     }

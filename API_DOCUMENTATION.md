@@ -108,6 +108,8 @@ proves it. The server never accepts an email and password on their own.
 ### 3. Firebase User Sync
 **POST** `/api/auth/firebase-sync`
 
+> **Not implemented.** `/auth/login` with an `idToken` does this, and any request carrying a valid Firebase ID token also creates the user on first sight.
+
 Sync an existing Firebase user with the backend system.
 
 **Request Headers:**
@@ -304,28 +306,22 @@ Reset user password using reset token.
 ### 9. Logout User
 **POST** `/api/auth/logout`
 
-Logout user and invalidate tokens.
+Signs out on this device. Trego tokens are stateless, so nothing is revoked on the server:
+the app discards its tokens and signs out of Firebase. Other devices stay signed in.
 
 **Headers:**
 ```
-Authorization: Bearer <jwt_token>
-```
-
-**Request Body:**
-```json
-{
-  "refreshToken": "jwt_refresh_token"
-}
+Authorization: Bearer <jwt_token or Firebase ID token>
 ```
 
 **Response (200 OK):**
 ```json
 {
   "success": true,
-  "message": "Logout successful",
+  "message": "Signed out on this device",
   "data": {
     "loggedOut": true,
-    "tokensRevoked": true
+    "tokensRevoked": false
   }
 }
 ```
@@ -925,13 +921,15 @@ sequenceDiagram
 ## Error Codes
 
 ### Authentication Errors
-- `AUTH_001`: Invalid credentials
-- `AUTH_002`: Account disabled
-- `AUTH_003`: Email not verified
-- `AUTH_004`: Token expired
-- `AUTH_005`: Invalid token format
-- `AUTH_006`: User not found
-- `AUTH_007`: Email already exists
+- `AUTH_001`: Invalid credentials (invalid or expired Firebase ID token, or disabled account)
+- `AUTH_002`: Login failed (unexpected server error)
+- `AUTH_003`: Authentication required
+- `AUTH_004`: Invalid refresh token
+- `AUTH_005`: Token refresh failed (unexpected server error)
+- `AUTH_007`: Login request has no Firebase `idToken`
+- `AUTH_008`: Sign-in temporarily unavailable (server `JWT_SECRET` not configured)
+- `AUTH_USE_FIREBASE`: Handled by Firebase in the app (verify email, forgot/reset password)
+- `DELETE_002`: Account has an active paid plan (own Individual plan or a club it owns); cancel it first
 
 ### Validation Errors
 - `VAL_001`: Required field missing
@@ -983,8 +981,8 @@ curl -X POST http://localhost:8080/api/auth/register \
 curl -X POST http://localhost:8080/api/auth/login \
   -H "Content-Type: application/json" \
   -d '{
-    "email": "test@example.com",
-    "password": "securePassword123"
+    "idToken": "FIREBASE_ID_TOKEN",
+    "provider": "firebase"
   }'
 ```
 

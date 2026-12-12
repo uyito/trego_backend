@@ -42,6 +42,11 @@ public class AuthController {
             logger.warn("Registration failed - validation error: {}", e.getMessage());
             return ResponseEntity.badRequest()
                 .body(ApiResponse.error(e.getMessage(), "VAL_001"));
+
+        } catch (IllegalStateException e) {
+            logger.error("Registration unavailable: {}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .body(ApiResponse.error("Sign-up is temporarily unavailable", "AUTH_008"));
                 
         } catch (Exception e) {
             logger.error("Registration failed - unexpected error: {}", e.getMessage(), e);
@@ -106,6 +111,11 @@ public class AuthController {
             logger.warn("Token refresh failed: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                 .body(ApiResponse.error("Invalid refresh token", "AUTH_004"));
+
+        } catch (IllegalStateException e) {
+            logger.error("Token refresh unavailable: {}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .body(ApiResponse.error("Sign-in is temporarily unavailable", "AUTH_008"));
                 
         } catch (Exception e) {
             logger.error("Token refresh failed - unexpected error: {}", e.getMessage(), e);
@@ -222,21 +232,16 @@ public class AuthController {
             String userId = principal.getUser().getId();
             logger.info("Logout request for user: {}", userId);
             
-            boolean revoked;
-            try {
-                authService.revokeSessions(userId);
-                revoked = true;
-            } catch (FirebaseAuthException e) {
-                logger.warn("Could not revoke Firebase sessions for {}: {}", userId, e.getMessage());
-                revoked = false;
-            }
+            // Trego tokens are stateless: signing out means the app discards its tokens and signs
+            // out of Firebase on this device. Nothing is revoked server-side, and other devices
+            // stay signed in.
             Map<String, Object> result = Map.of(
                 "loggedOut", true,
-                "tokensRevoked", revoked,
+                "tokensRevoked", false,
                 "loggedOutAt", java.time.LocalDateTime.now()
             );
             
-            ApiResponse<Map<String, Object>> response = ApiResponse.success("Logout successful", result);
+            ApiResponse<Map<String, Object>> response = ApiResponse.success("Signed out on this device", result);
             return ResponseEntity.ok(response);
             
         } catch (Exception e) {
@@ -262,14 +267,15 @@ public class AuthController {
                     .body(ApiResponse.error("Account deletion must be confirmed", "VAL_007"));
             }
 
+            String userId = principal.getUser().getId();
+
             // Until deletion also cancels Stripe, refuse while a paid subscription is attached,
             // so nobody keeps being charged for an account that no longer exists.
-            if (principal.getUser().getSubscriptionId() != null) {
+            if (authService.hasPaidPlan(userId)) {
                 return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(ApiResponse.error("Cancel your subscription before deleting your account", "DELETE_002"));
             }
             
-            String userId = principal.getUser().getId();
             logger.info("Account deletion request for user: {}", userId);
             
             authService.deleteUser(userId);

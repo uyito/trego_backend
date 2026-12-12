@@ -95,7 +95,8 @@ class AuthSecurityFlowTest {
 
     @Test
     void loginWithBadIdTokenIsUnauthorized() throws Exception {
-        when(authService.loginWithFirebaseToken("forged")).thenThrow(new IllegalArgumentException("bad token"));
+        when(authService.loginWithFirebaseToken("forged"))
+                .thenThrow(mock(com.google.firebase.auth.FirebaseAuthException.class));
         mvc.perform(post("/auth/login").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"idToken\":\"forged\"}"))
                 .andExpect(status().isUnauthorized())
@@ -153,8 +154,8 @@ class AuthSecurityFlowTest {
     }
 
     @Test
-    void deleteAccountIsRefusedWhileASubscriptionIsAttached() throws Exception {
-        alice.setSubscriptionId("sub_123");
+    void deleteAccountIsRefusedWhileAPaidPlanIsAttached() throws Exception {
+        when(authService.hasPaidPlan("alice")).thenReturn(true);
         mvc.perform(delete("/auth/account").header("Authorization", "Bearer " + GOOD_ID_TOKEN)
                         .contentType(MediaType.APPLICATION_JSON).content("{\"confirmDeletion\":\"true\"}"))
                 .andExpect(status().isConflict());
@@ -169,10 +170,26 @@ class AuthSecurityFlowTest {
     }
 
     @Test
-    void logoutRevokesFirebaseSessions() throws Exception {
+    void deleteAccountWithoutPaidPlanDeletes() throws Exception {
+        when(authService.hasPaidPlan("alice")).thenReturn(false);
+        mvc.perform(delete("/auth/account").header("Authorization", "Bearer " + GOOD_ID_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"confirmDeletion\":\"true\"}"))
+                .andExpect(status().isOk());
+        verify(authService).deleteUser("alice");
+    }
+
+    @Test
+    void logoutIsHonestAboutWhatItDoes() throws Exception {
         mvc.perform(post("/auth/logout").header("Authorization", "Bearer " + GOOD_ID_TOKEN))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.tokensRevoked").value(true));
-        verify(authService).revokeSessions("alice");
+                .andExpect(jsonPath("$.data.tokensRevoked").value(false));
+    }
+
+    @Test
+    void registerWhenJwtSigningIsDisabledIsServiceUnavailable() throws Exception {
+        when(authService.registerUser(any())).thenThrow(new IllegalStateException("no secret"));
+        mvc.perform(post("/auth/register").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"new@test.example\",\"password\":\"Password123!\",\"firstName\":\"New\",\"lastName\":\"User\"}"))
+                .andExpect(status().isServiceUnavailable());
     }
 }

@@ -28,6 +28,20 @@ class JwtUtilSecretGuardTest {
     }
 
     @Test
+    void envExamplePlaceholderIsRejected() {
+        assertThat(jwtUtilWithSecret("your-super-secret-jwt-key-change-in-production-256-bits-minimum")
+                .isSecretUsable()).isFalse();
+    }
+
+    @Test
+    void placeholderConfiguredServerRejectsEveryTokenWithoutThrowing() {
+        JwtUtil util = jwtUtilWithSecret(JwtUtil.PLACEHOLDER_SECRET);
+        String forged = jwtUtilWithSecretUnchecked(JwtUtil.PLACEHOLDER_SECRET);
+        assertThat(util.isAccessToken(forged)).isFalse();
+        assertThat(util.isRefreshToken(forged)).isFalse();
+    }
+
+    @Test
     void shortSecretIsRejected() {
         assertThat(jwtUtilWithSecret("too-short").isSecretUsable()).isFalse();
     }

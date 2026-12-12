@@ -57,7 +57,7 @@ public abstract class FirestoreRepository<T extends BaseEntity> {
         if (document.exists()) {
             Map<String, Object> data = document.getData();
             if (data != null) {
-                T entity = mapper.apply(data);
+                T entity = mapper.apply(withDocumentId(data, document.getId()));
                 logger.debug("Entity found: {}", id);
                 return Optional.of(entity);
             }
@@ -76,7 +76,7 @@ public abstract class FirestoreRepository<T extends BaseEntity> {
         List<T> entities = documents.stream()
                 .map(doc -> {
                     Map<String, Object> data = doc.getData();
-                    return mapper.apply(data);
+                    return mapper.apply(withDocumentId(data, doc.getId()));
                 })
                 .collect(Collectors.toList());
         
@@ -94,7 +94,7 @@ public abstract class FirestoreRepository<T extends BaseEntity> {
         List<T> entities = documents.stream()
                 .map(doc -> {
                     Map<String, Object> data = doc.getData();
-                    return mapper.apply(data);
+                    return mapper.apply(withDocumentId(data, doc.getId()));
                 })
                 .collect(Collectors.toList());
         
@@ -112,7 +112,7 @@ public abstract class FirestoreRepository<T extends BaseEntity> {
         List<T> entities = documents.stream()
                 .map(doc -> {
                     Map<String, Object> data = doc.getData();
-                    return mapper.apply(data);
+                    return mapper.apply(withDocumentId(data, doc.getId()));
                 })
                 .collect(Collectors.toList());
         
@@ -140,7 +140,7 @@ public abstract class FirestoreRepository<T extends BaseEntity> {
         List<T> entities = documents.stream()
                 .map(doc -> {
                     Map<String, Object> data = doc.getData();
-                    return mapper.apply(data);
+                    return mapper.apply(withDocumentId(data, doc.getId()));
                 })
                 .collect(Collectors.toList());
         
@@ -211,7 +211,7 @@ public abstract class FirestoreRepository<T extends BaseEntity> {
         List<T> entities = documents.stream()
                 .map(doc -> {
                     Map<String, Object> data = doc.getData();
-                    return mapper.apply(data);
+                    return mapper.apply(withDocumentId(data, doc.getId()));
                 })
                 .collect(Collectors.toList());
         
@@ -239,4 +239,18 @@ public abstract class FirestoreRepository<T extends BaseEntity> {
         
         logger.debug("Batch save completed: {} entities saved", results.size());
     }
+
+    /**
+     * Documents written by the app (e.g. users/{uid} on sign-up) don't carry an "id" field;
+     * the document id is the id.
+     */
+    static Map<String, Object> withDocumentId(Map<String, Object> data, String documentId) {
+        if (data == null || data.get("id") != null) {
+            return data;
+        }
+        Map<String, Object> copy = new HashMap<>(data);
+        copy.put("id", documentId);
+        return copy;
+    }
+
 }

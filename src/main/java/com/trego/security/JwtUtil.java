@@ -39,6 +39,8 @@ public class JwtUtil {
             String secret = jwtConfig.getSecret();
             boolean usable = secret != null
                     && !PLACEHOLDER_SECRET.equals(secret)
+                    // .env.example and README ship another public placeholder containing this phrase
+                    && !secret.toLowerCase(java.util.Locale.ROOT).contains("change-in-production")
                     && secret.getBytes(StandardCharsets.UTF_8).length >= MIN_SECRET_BYTES;
             if (!usable) {
                 logger.error("JWT_SECRET is missing, the placeholder, or shorter than {} bytes: "
@@ -128,7 +130,7 @@ public class JwtUtil {
                     .parseSignedClaims(token)
                     .getPayload();
         } catch (JwtException e) {
-            logger.error("Failed to parse JWT token: {}", e.getMessage());
+            logger.debug("Failed to parse JWT token: {}", e.getMessage());
             throw e;
         }
     }
@@ -154,21 +156,27 @@ public class JwtUtil {
     }
     
     public Boolean isAccessToken(String token) {
+        if (!isSecretUsable()) {
+            return false;
+        }
         try {
             String tokenType = getTokenTypeFromToken(token);
             return "access".equals(tokenType);
         } catch (JwtException e) {
-            logger.error("Error checking token type: {}", e.getMessage());
+            logger.debug("Error checking token type: {}", e.getMessage());
             return false;
         }
     }
     
     public Boolean isRefreshToken(String token) {
+        if (!isSecretUsable()) {
+            return false;
+        }
         try {
             String tokenType = getTokenTypeFromToken(token);
             return "refresh".equals(tokenType);
         } catch (JwtException e) {
-            logger.error("Error checking token type: {}", e.getMessage());
+            logger.debug("Error checking token type: {}", e.getMessage());
             return false;
         }
     }

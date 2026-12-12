@@ -102,16 +102,16 @@ public class User extends BaseEntity {
         user.setSubscriptionId((String) map.get("subscriptionId"));
         
         if (map.get("lastLogin") != null) {
-            user.setLastLogin((LocalDateTime) map.get("lastLogin"));
+            user.setLastLogin(timestampToLocalDateTime(map.get("lastLogin")));
         }
         if (map.get("trialEndDate") != null) {
-            user.setTrialEndDate((LocalDateTime) map.get("trialEndDate"));
+            user.setTrialEndDate(timestampToLocalDateTime(map.get("trialEndDate")));
         }
         if (map.get("createdAt") != null) {
-            user.setCreatedAt((LocalDateTime) map.get("createdAt"));
+            user.setCreatedAt(timestampToLocalDateTime(map.get("createdAt")));
         }
         if (map.get("updatedAt") != null) {
-            user.setUpdatedAt((LocalDateTime) map.get("updatedAt"));
+            user.setUpdatedAt(timestampToLocalDateTime(map.get("updatedAt")));
         }
         
         @SuppressWarnings("unchecked")

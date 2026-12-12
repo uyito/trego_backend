@@ -103,7 +103,7 @@ public class NutritionEntry extends BaseEntity {
             entry.setDate((LocalDate) map.get("date"));
         }
         if (map.get("loggedAt") != null) {
-            entry.setLoggedAt((LocalDateTime) map.get("loggedAt"));
+            entry.setLoggedAt(timestampToLocalDateTime(map.get("loggedAt")));
         }
         
         @SuppressWarnings("unchecked")
