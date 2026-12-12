@@ -55,6 +55,9 @@ public class AuthService {
 
     @Autowired
     private ClubRepository clubRepository;
+
+    @Autowired
+    private AccountDeletionService accountDeletionService;
     
     public AuthResponse registerUser(RegisterRequest request) throws FirebaseAuthException, ExecutionException, InterruptedException {
         logger.info("Registering new user with email: {}", request.getEmail());
@@ -172,7 +175,7 @@ public class AuthService {
     }
 
     /** Entitled, or a Stripe subscription still attached that could charge again (e.g. unpaid, incomplete). */
-    private static boolean stillBilling(BillingRecord record) {
+    static boolean stillBilling(BillingRecord record) {
         if (record.isEntitled()) {
             return true;
         }
@@ -352,28 +355,10 @@ public class AuthService {
         return AuthResponse.fromUser(user);
     }
 
+    /** Deletes all of the user's data, then their Firebase account. Failures propagate. */
     public void deleteUser(String userId) throws ExecutionException, InterruptedException, FirebaseAuthException {
         logger.info("Deleting user: {}", userId);
-        
-        Optional<User> userOpt = findUserById(userId);
-        if (userOpt.isEmpty()) {
-            throw new IllegalArgumentException("User not found");
-        }
-        
-        // Delete from Firebase
-        try {
-            firebaseAuth.deleteUser(userId);
-            logger.info("User deleted from Firebase: {}", userId);
-        } catch (FirebaseAuthException e) {
-            logger.warn("Failed to delete user from Firebase: {}", e.getMessage());
-        }
-        
-        // Delete user profile
-        userProfileRepository.deleteByUserId(userId);
-        
-        // Delete user
-        userRepository.deleteById(userId);
-        
+        accountDeletionService.deleteAccount(userId);
         logger.info("User deleted successfully: {}", userId);
     }
     

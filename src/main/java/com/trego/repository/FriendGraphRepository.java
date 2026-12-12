@@ -27,6 +27,11 @@ public interface FriendGraphRepository {
     /** All pending requests where [uid] is either the sender or recipient. */
     List<FriendRequest> findPendingInvolving(String uid);
 
+    /** All requests, in any status, where [uid] is either the sender or recipient. */
+    List<FriendRequest> findRequestsInvolving(String uid);
+
+    void deleteRequest(String id);
+
     Friendship saveFriendship(Friendship friendship);
 
     Optional<Friendship> findFriendship(String pairKey);

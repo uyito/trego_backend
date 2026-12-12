@@ -430,6 +430,22 @@ Authorization: Bearer <jwt_token>
 }
 ```
 
+What gets deleted: the `users/{uid}` document with every subcollection under it, the `userProfiles` document, nutrition entries, pantry items, recipes the user created, workout plans and sessions, device tokens, friend requests and friendships involving the user, notifications addressed to the user, the user's social posts (with all comments on them), the user's comments and likes on other posts, the username reservation, the user's own billing record, and club memberships. Clubs the user owns are deleted. The Firebase Auth account is deleted last.
+
+**Response (500 Internal Server Error):**
+```json
+{
+  "success": false,
+  "message": "Account deletion failed. Please try again.",
+  "error": {
+    "code": "DELETE_001",
+    "message": "Account deletion failed. Please try again."
+  }
+}
+```
+
+If any step fails, the request returns `500 DELETE_001` and the Firebase account is kept, so the user can still sign in and send the request again. Retrying is safe: steps already done are skipped.
+
 ---
 
 ## Billing & Club Endpoints
@@ -929,6 +945,7 @@ sequenceDiagram
 - `AUTH_007`: Login request has no Firebase `idToken`
 - `AUTH_008`: Sign-in temporarily unavailable (server `JWT_SECRET` not configured)
 - `AUTH_USE_FIREBASE`: Handled by Firebase in the app (verify email, forgot/reset password)
+- `DELETE_001`: Account deletion failed partway; the account still exists and the request can be retried
 - `DELETE_002`: Account has an active paid plan (own Individual plan or a club it owns); cancel it first
 
 ### Validation Errors

@@ -75,6 +75,20 @@ public class InMemorySocialRepository implements SocialRepository {
     }
 
     @Override
+    public List<Comment> findCommentsByAuthor(String authorId) {
+        List<Comment> out = new ArrayList<>();
+        for (Comment c : comments) {
+            if (authorId.equals(c.getAuthorId())) out.add(c);
+        }
+        return out;
+    }
+
+    @Override
+    public void deleteComment(String id) {
+        comments.removeIf(c -> id.equals(c.getId()));
+    }
+
+    @Override
     public PostReport saveReport(PostReport report) {
         if (report.getId() == null) {
             report.setId(UUID.randomUUID().toString());

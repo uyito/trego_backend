@@ -114,6 +114,24 @@ public class FirestoreSocialRepository implements SocialRepository {
     }
 
     @Override
+    public List<Comment> findCommentsByAuthor(String authorId) {
+        try {
+            return comments.findByField("authorId", authorId);
+        } catch (ExecutionException | InterruptedException e) {
+            throw rethrow("findCommentsByAuthor", e);
+        }
+    }
+
+    @Override
+    public void deleteComment(String id) {
+        try {
+            comments.deleteById(id);
+        } catch (ExecutionException | InterruptedException e) {
+            throw rethrow("deleteComment", e);
+        }
+    }
+
+    @Override
     public PostReport saveReport(PostReport report) {
         try {
             return reports.save(report);

@@ -81,6 +81,18 @@ public class FirestoreBillingRepository implements BillingRepository {
         }
     }
 
+    @Override
+    public void delete(BillingOwnerType ownerType, String ownerId) {
+        try {
+            doc(ownerType, ownerId).delete().get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("billing delete interrupted", e);
+        } catch (ExecutionException e) {
+            throw new IllegalStateException("billing delete failed for " + ownerType + "/" + ownerId, e);
+        }
+    }
+
     private DocumentReference doc(BillingOwnerType ownerType, String ownerId) {
         return firestore.collection(COLLECTION).document(BillingRecord.documentId(ownerType, ownerId));
     }

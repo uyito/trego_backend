@@ -94,6 +94,11 @@ public class FirestoreClubRepository implements ClubRepository {
                 .update("memberIds", FieldValue.arrayRemove(uid)), "remove club member");
     }
 
+    @Override
+    public void delete(String clubId) {
+        await(firestore.collection(COLLECTION).document(clubId).delete(), "delete club");
+    }
+
     private static <T> T await(com.google.api.core.ApiFuture<T> future, String what) {
         try {
             return future.get();

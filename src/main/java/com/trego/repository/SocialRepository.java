@@ -30,5 +30,10 @@ public interface SocialRepository {
 
     void deleteCommentsByPost(String postId);
 
+    /** Every comment written by [authorId], on any post. */
+    List<Comment> findCommentsByAuthor(String authorId);
+
+    void deleteComment(String id);
+
     PostReport saveReport(PostReport report);
 }
