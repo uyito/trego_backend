@@ -29,19 +29,40 @@ public class FirestoreMetricsRepository implements MetricsRepository {
                     .collection("runs")
                     .orderBy("startTime", Query.Direction.ASCENDING)
                     .get().get();
-            List<RunRecord> out = new ArrayList<>(snap.size());
-            for (DocumentSnapshot d : snap.getDocuments()) {
-                out.add(new RunRecord(
-                        d.getId(),
-                        ((Number) d.get("distance")).doubleValue(),
-                        ((Number) d.get("duration")).longValue(),
-                        ((Timestamp) d.get("startTime")).toSqlTimestamp().toInstant()
-                ));
-            }
-            return out;
+            return toRuns(snap);
         } catch (InterruptedException | ExecutionException e) {
             throw new RuntimeException("readRuns failed for " + uid, e);
         }
+    }
+
+    /** Range query on the startTime Timestamp; single-field, so no composite index is needed. */
+    @Override
+    public List<RunRecord> readRunsBetween(String uid, Instant from, Instant to) {
+        try {
+            QuerySnapshot snap = firestore
+                    .collection("users").document(uid)
+                    .collection("runs")
+                    .whereGreaterThanOrEqualTo("startTime", Timestamp.ofTimeSecondsAndNanos(from.getEpochSecond(), from.getNano()))
+                    .whereLessThan("startTime", Timestamp.ofTimeSecondsAndNanos(to.getEpochSecond(), to.getNano()))
+                    .orderBy("startTime", Query.Direction.ASCENDING)
+                    .get().get();
+            return toRuns(snap);
+        } catch (InterruptedException | ExecutionException e) {
+            throw new RuntimeException("readRunsBetween failed for " + uid, e);
+        }
+    }
+
+    private static List<RunRecord> toRuns(QuerySnapshot snap) {
+        List<RunRecord> out = new ArrayList<>(snap.size());
+        for (DocumentSnapshot d : snap.getDocuments()) {
+            out.add(new RunRecord(
+                    d.getId(),
+                    ((Number) d.get("distance")).doubleValue(),
+                    ((Number) d.get("duration")).longValue(),
+                    ((Timestamp) d.get("startTime")).toSqlTimestamp().toInstant()
+            ));
+        }
+        return out;
     }
 
     @Override

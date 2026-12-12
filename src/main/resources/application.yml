@@ -50,6 +50,12 @@ billing:
   allow-promotion-codes: ${BILLING_ALLOW_PROMOTION_CODES:false}
   club-max-members: ${CLUB_MAX_MEMBERS:200}
 
+# Challenges: how often challenges whose start/end date has passed get their status moved on
+# (ISO-8601 duration). See API_DOCUMENTATION.md "Challenge Endpoints".
+challenges:
+  status-sweep-enabled: ${CHALLENGE_STATUS_SWEEP_ENABLED:true}
+  status-sweep-interval: ${CHALLENGE_STATUS_SWEEP_INTERVAL:PT15M}
+
 # CORS Configuration
 cors:
   allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000}
