@@ -441,7 +441,8 @@ return `403` with error code `PREMIUM_REQUIRED`.
 
 `POST /api/ai-coach/ask` (premium) with body `{"message": "How should I pace a 10K?"}` returns
 `{"success": true, "data": "<coach reply>"}`. The message is trimmed and must be 1 to 1000 characters:
-a missing, blank or non-text `message` returns `400` `VAL_001`, and a longer one returns `400` `VAL_008`.
+an empty or unreadable body, or a missing, blank or non-text `message`, returns `400` `VAL_001`, and a longer one
+returns `400` `VAL_008`. Length counts UTF-16 units, so an emoji counts as 2. Free users get `403` `PREMIUM_REQUIRED` first.
 These checks run before the AI model is called, so a rejected message costs nothing.
 
 Paid state lives in Firestore at `billing/{USER|CLUB}_{ownerId}` and is written only by the

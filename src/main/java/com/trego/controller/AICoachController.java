@@ -8,6 +8,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
@@ -65,7 +67,7 @@ public class AICoachController {
     
     @PostMapping("/ask")
     public ResponseEntity<ApiResponse<String>> chatWithAICoach(
-            @RequestBody Map<String, Object> request,
+            @RequestBody(required = false) Map<String, Object> request,
             @AuthenticationPrincipal FirebaseUserPrincipal principal) {
         
         Object raw = request == null ? null : request.get("message");
@@ -76,7 +78,7 @@ public class AICoachController {
         }
         if (message.length() > MAX_ASK_LENGTH) {
             return ResponseEntity.badRequest()
-                    .body(ApiResponse.error("Keep your message under " + MAX_ASK_LENGTH + " characters", "VAL_008"));
+                    .body(ApiResponse.error("Keep your message to " + MAX_ASK_LENGTH + " characters or fewer", "VAL_008"));
         }
 
         try {
@@ -95,5 +97,12 @@ public class AICoachController {
             return ResponseEntity.badRequest()
                     .body(ApiResponse.error("Failed to get AI coach response", "AI_COACH_CHAT_001"));
         }
+    }
+
+    /** Empty, malformed or non-object JSON bodies get the same ApiResponse error as a missing message. */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<ApiResponse<String>> unreadableBody(HttpMessageNotReadableException e) {
+        return ResponseEntity.badRequest()
+                .body(ApiResponse.error("Type a message for your coach", "VAL_001"));
     }
 }

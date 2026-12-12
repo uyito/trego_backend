@@ -65,7 +65,7 @@ class AICoachControllerTest extends SecuredControllerTestBase {
     @Test
     void askRejectsMissingBlankAndOverlongMessages() throws Exception {
         when(premiumAccessService.hasPremium(any())).thenReturn(true);
-        for (String body : new String[] {"{}", "{\"message\":\"   \"}", "{\"message\":42}"}) {
+        for (String body : new String[] {"{}", "{\"message\":\"   \"}", "{\"message\":42}", "", "null", "[]", "{not json"}) {
             mvc.perform(post("/ai-coach/ask").with(authenticatedAs("alice"))
                             .contentType(MediaType.APPLICATION_JSON).content(body))
                     .andExpect(status().isBadRequest())
@@ -88,5 +88,15 @@ class AICoachControllerTest extends SecuredControllerTestBase {
                         .contentType(MediaType.APPLICATION_JSON).content("{\"message\":\"  " + atLimit + "  \"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data").value("ok"));
+    }
+
+    @Test
+    void premiumGateRunsBeforeValidation() throws Exception {
+        when(premiumAccessService.hasPremium(any())).thenReturn(false);
+        mvc.perform(post("/ai-coach/ask").with(authenticatedAs("alice"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error.code").value("PREMIUM_REQUIRED"));
+        verifyNoInteractions(aiCoachService);
     }
 }
