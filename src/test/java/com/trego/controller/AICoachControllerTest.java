@@ -61,4 +61,32 @@ class AICoachControllerTest extends SecuredControllerTestBase {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.tip").value("rest day"));
     }
+
+    @Test
+    void askRejectsMissingBlankAndOverlongMessages() throws Exception {
+        when(premiumAccessService.hasPremium(any())).thenReturn(true);
+        for (String body : new String[] {"{}", "{\"message\":\"   \"}", "{\"message\":42}"}) {
+            mvc.perform(post("/ai-coach/ask").with(authenticatedAs("alice"))
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error.code").value("VAL_001"));
+        }
+        String tooLong = "a".repeat(AICoachController.MAX_ASK_LENGTH + 1);
+        mvc.perform(post("/ai-coach/ask").with(authenticatedAs("alice"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"message\":\"" + tooLong + "\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("VAL_008"));
+        verifyNoInteractions(aiCoachService);
+    }
+
+    @Test
+    void askPassesTrimmedMessageAtTheLimit() throws Exception {
+        when(premiumAccessService.hasPremium(any())).thenReturn(true);
+        String atLimit = "b".repeat(AICoachController.MAX_ASK_LENGTH);
+        when(aiCoachService.chatWithAICoach(eq("alice"), eq(atLimit))).thenReturn("ok");
+        mvc.perform(post("/ai-coach/ask").with(authenticatedAs("alice"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"message\":\"  " + atLimit + "  \"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").value("ok"));
+    }
 }

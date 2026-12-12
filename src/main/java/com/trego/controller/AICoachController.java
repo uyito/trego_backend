@@ -17,6 +17,10 @@ import java.util.Map;
 @RequestMapping("/ai-coach")
 @PremiumRequired
 public class AICoachController {
+
+    /** Longest message /ask accepts; each message is sent to the AI model and costs per token. */
+    static final int MAX_ASK_LENGTH = 1000;
+
     
     private static final Logger logger = LoggerFactory.getLogger(AICoachController.class);
     
@@ -64,8 +68,18 @@ public class AICoachController {
             @RequestBody Map<String, Object> request,
             @AuthenticationPrincipal FirebaseUserPrincipal principal) {
         
+        Object raw = request == null ? null : request.get("message");
+        String message = raw instanceof String str ? str.trim() : null;
+        if (message == null || message.isEmpty()) {
+            return ResponseEntity.badRequest()
+                    .body(ApiResponse.error("Type a message for your coach", "VAL_001"));
+        }
+        if (message.length() > MAX_ASK_LENGTH) {
+            return ResponseEntity.badRequest()
+                    .body(ApiResponse.error("Keep your message under " + MAX_ASK_LENGTH + " characters", "VAL_008"));
+        }
+
         try {
-            String message = (String) request.get("message");
             logger.info("AI coach chat request from user: {}", principal.getFirebaseUid());
             
             String response = aiCoachService.chatWithAICoach(principal.getFirebaseUid(), message);

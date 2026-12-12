@@ -437,6 +437,13 @@ A user has premium while any of these hold: their Individual Premium subscriptio
 they are inside the 7-day trial new accounts get; or they are an admin. Otherwise those endpoints
 return `403` with error code `PREMIUM_REQUIRED`.
 
+### Ask the AI coach
+
+`POST /api/ai-coach/ask` (premium) with body `{"message": "How should I pace a 10K?"}` returns
+`{"success": true, "data": "<coach reply>"}`. The message is trimmed and must be 1 to 1000 characters:
+a missing, blank or non-text `message` returns `400` `VAL_001`, and a longer one returns `400` `VAL_008`.
+These checks run before the AI model is called, so a rejected message costs nothing.
+
 Paid state lives in Firestore at `billing/{USER|CLUB}_{ownerId}` and is written only by the
 signature-verified Stripe webhook. For individual plans the webhook also copies
 `subscriptionStatus` (`PREMIUM`/`FREE`) and `subscriptionId` onto `users/{uid}`, but other
@@ -925,6 +932,7 @@ sequenceDiagram
 - `VAL_003`: Password too weak
 - `VAL_004`: Invalid phone number
 - `VAL_005`: Invalid date format
+- `VAL_008`: Message too long (AI coach `/ask`, over 1000 characters)
 
 ### Firebase Errors
 - `FB_001`: Firebase connection failed
