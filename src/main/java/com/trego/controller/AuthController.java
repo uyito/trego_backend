@@ -288,6 +288,9 @@ public class AuthController {
             ApiResponse<Map<String, Object>> response = ApiResponse.success("Account deleted successfully", result);
             return ResponseEntity.ok(response);
             
+        } catch (com.trego.service.AccountDeletionService.LiveBillingException e) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(ApiResponse.error("Cancel your subscription before deleting your account", "DELETE_002"));
         } catch (Exception e) {
             logger.error("Account deletion failed: {}", e.getMessage(), e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)

@@ -105,12 +105,12 @@ public class AccountDeletionService {
         // Refuse before touching anything while a subscription could still charge.
         // The controller already checks this; this guards against a race.
         if (billingRepository.find(BillingOwnerType.USER, uid).map(AuthService::stillBilling).orElse(false)) {
-            throw new IllegalStateException("User " + uid + " still has a live subscription");
+            throw new LiveBillingException("User " + uid + " still has a live subscription");
         }
         for (Club club : clubRepository.findByMember(uid)) {
             if (club.isOwner(uid) && billingRepository.find(BillingOwnerType.CLUB, club.getId())
                     .map(AuthService::stillBilling).orElse(false)) {
-                throw new IllegalStateException("Club " + club.getId() + " owned by " + uid + " still has a live subscription");
+                throw new LiveBillingException("Club " + club.getId() + " owned by " + uid + " still has a live subscription");
             }
         }
 
@@ -209,6 +209,13 @@ public class AccountDeletionService {
             } else {
                 clubRepository.removeMember(club.getId(), uid);
             }
+        }
+    }
+
+    /** A subscription that can still charge blocks deletion; the controller maps it to 409. */
+    public static class LiveBillingException extends IllegalStateException {
+        public LiveBillingException(String message) {
+            super(message);
         }
     }
 }

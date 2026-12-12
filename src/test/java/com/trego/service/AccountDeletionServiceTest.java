@@ -225,7 +225,7 @@ class AccountDeletionServiceTest {
         billing.put(live);
         notifications.save(notification(UID));
 
-        assertThatThrownBy(() -> service.deleteAccount(UID)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> service.deleteAccount(UID)).isInstanceOf(AccountDeletionService.LiveBillingException.class);
 
         assertThat(clubs.clubs).containsKey("mine");
         assertThat(notifications.items).hasSize(1);
