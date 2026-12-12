@@ -8,6 +8,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
@@ -17,6 +19,10 @@ import java.util.Map;
 @RequestMapping("/ai-coach")
 @PremiumRequired
 public class AICoachController {
+
+    /** Longest message /ask accepts; each message is sent to the AI model and costs per token. */
+    static final int MAX_ASK_LENGTH = 1000;
+
     
     private static final Logger logger = LoggerFactory.getLogger(AICoachController.class);
     
@@ -61,11 +67,21 @@ public class AICoachController {
     
     @PostMapping("/ask")
     public ResponseEntity<ApiResponse<String>> chatWithAICoach(
-            @RequestBody Map<String, Object> request,
+            @RequestBody(required = false) Map<String, Object> request,
             @AuthenticationPrincipal FirebaseUserPrincipal principal) {
         
+        Object raw = request == null ? null : request.get("message");
+        String message = raw instanceof String str ? str.trim() : null;
+        if (message == null || message.isEmpty()) {
+            return ResponseEntity.badRequest()
+                    .body(ApiResponse.error("Type a message for your coach", "VAL_001"));
+        }
+        if (message.length() > MAX_ASK_LENGTH) {
+            return ResponseEntity.badRequest()
+                    .body(ApiResponse.error("Keep your message to " + MAX_ASK_LENGTH + " characters or fewer", "VAL_008"));
+        }
+
         try {
-            String message = (String) request.get("message");
             logger.info("AI coach chat request from user: {}", principal.getFirebaseUid());
             
             String response = aiCoachService.chatWithAICoach(principal.getFirebaseUid(), message);
@@ -81,5 +97,12 @@ public class AICoachController {
             return ResponseEntity.badRequest()
                     .body(ApiResponse.error("Failed to get AI coach response", "AI_COACH_CHAT_001"));
         }
+    }
+
+    /** Empty, malformed or non-object JSON bodies get the same ApiResponse error as a missing message. */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<ApiResponse<String>> unreadableBody(HttpMessageNotReadableException e) {
+        return ResponseEntity.badRequest()
+                .body(ApiResponse.error("Type a message for your coach", "VAL_001"));
     }
 }
