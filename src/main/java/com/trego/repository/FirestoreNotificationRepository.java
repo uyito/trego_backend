@@ -67,6 +67,15 @@ public class FirestoreNotificationRepository implements NotificationRepository {
     }
 
     @Override
+    public List<Notification> findByActor(String actorUid) {
+        try {
+            return store.findByField("actorUid", actorUid);
+        } catch (ExecutionException | InterruptedException e) {
+            throw rethrow("findByActor", e);
+        }
+    }
+
+    @Override
     public int unreadCount(String recipientUid) {
         try {
             int count = 0;

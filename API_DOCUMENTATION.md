@@ -400,7 +400,7 @@ Authorization: Bearer <jwt_token>
 
 ### 11. Delete Account
 
-> Requires `{"confirmDeletion": "true"}`. Returns `409 DELETE_002` while a paid subscription is attached (cancel it in the billing portal first).
+> Requires `{"confirmDeletion": "true"}`. Returns `409 DELETE_002` while a paid subscription is attached (cancel it in the billing portal first) or while a Stripe Checkout the user started, for their own plan or a club they own, could still be completed (finish it, or wait until it expires: an abandoned checkout stops blocking 24 hours after it was started).
 **DELETE** `/api/auth/account`
 
 Permanently delete user account and all associated data.
@@ -430,7 +430,7 @@ Authorization: Bearer <jwt_token>
 }
 ```
 
-What gets deleted: the `users/{uid}` document with every subcollection under it, the `userProfiles` document, nutrition entries, pantry items, recipes the user created, workout plans and sessions, device tokens, friend requests and friendships involving the user, notifications addressed to the user, the user's social posts (with all comments on them), the user's comments and likes on other posts, the username reservation, the user's own billing record, and club memberships. Clubs the user owns are deleted. The Firebase Auth account is deleted last.
+What gets deleted: the `users/{uid}` document with every subcollection under it, the `userProfiles` document, nutrition entries, pantry items, recipes the user created, workout plans and sessions, device tokens, friend requests and friendships involving the user, notifications addressed to the user, notifications the user caused in other people's inboxes (`actorUid`), the user's social posts (with all comments on them), the user's comments and likes on other posts (those posts' `likedBy` and `commentsCount` are updated in place), reports the user filed (`social_reports` by `reporterId`), the username reservation, the user's own billing record, and club memberships. Clubs the user owns are deleted. The Firebase Auth account is deleted last.
 
 **Response (500 Internal Server Error):**
 ```json
@@ -444,7 +444,7 @@ What gets deleted: the `users/{uid}` document with every subcollection under it,
 }
 ```
 
-If any step fails, the request returns `500 DELETE_001` and the Firebase account is kept, so the user can still sign in and send the request again. Retrying is safe: steps already done are skipped.
+If any step fails, the request returns `500 DELETE_001` and the Firebase account is kept, so the user can still sign in and send the request again. Retrying is safe: steps already done are skipped. A retry must authenticate with the Firebase ID token (`Authorization: Bearer <firebase_id_token>`), which the app sends by default: once `users/{uid}` has been deleted, a backend JWT gets `401`, because JWT auth needs that document and only Firebase ID-token auth recreates it.
 
 ---
 
@@ -946,7 +946,7 @@ sequenceDiagram
 - `AUTH_008`: Sign-in temporarily unavailable (server `JWT_SECRET` not configured)
 - `AUTH_USE_FIREBASE`: Handled by Firebase in the app (verify email, forgot/reset password)
 - `DELETE_001`: Account deletion failed partway; the account still exists and the request can be retried
-- `DELETE_002`: Account has an active paid plan (own Individual plan or a club it owns); cancel it first
+- `DELETE_002`: Account has an active paid plan (own Individual plan or a club it owns), or a checkout for one that could still be completed; cancel the plan, and finish the checkout or wait 24 hours for it to expire
 
 ### Validation Errors
 - `VAL_001`: Required field missing

@@ -47,6 +47,15 @@ public class InMemoryNotificationRepository implements NotificationRepository {
     }
 
     @Override
+    public List<Notification> findByActor(String actorUid) {
+        List<Notification> out = new ArrayList<>();
+        for (Notification n : items) {
+            if (actorUid.equals(n.getActorUid())) out.add(n);
+        }
+        return out;
+    }
+
+    @Override
     public int unreadCount(String recipientUid) {
         int c = 0;
         for (Notification n : items) {

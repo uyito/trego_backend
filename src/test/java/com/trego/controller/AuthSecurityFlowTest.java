@@ -164,6 +164,18 @@ class AuthSecurityFlowTest {
     }
 
     @Test
+    void deleteAccountRefusedMidRequestByLiveBillingIsAConflict() throws Exception {
+        when(authService.hasPaidPlan("alice")).thenReturn(false);
+        doThrow(new com.trego.service.AccountDeletionService.LiveBillingException("checkout opened meanwhile"))
+                .when(authService).deleteUser("alice");
+        mvc.perform(delete("/auth/account").header("Authorization", "Bearer " + GOOD_ID_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"confirmDeletion\":\"true\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.error.code").value("DELETE_002"));
+    }
+
+    @Test
     void deleteAccountNeedsConfirmation() throws Exception {
         mvc.perform(delete("/auth/account").header("Authorization", "Bearer " + GOOD_ID_TOKEN))
                 .andExpect(status().isBadRequest());

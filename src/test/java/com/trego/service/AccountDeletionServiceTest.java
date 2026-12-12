@@ -15,6 +15,7 @@ import com.trego.model.DeviceToken;
 import com.trego.model.FriendRequest;
 import com.trego.model.Friendship;
 import com.trego.model.Notification;
+import com.trego.model.PostReport;
 import com.trego.model.SocialPost;
 import com.trego.model.User;
 import com.trego.repository.NutritionEntryRepository;
@@ -28,6 +29,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -40,6 +43,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -123,6 +127,14 @@ class AccountDeletionServiceTest {
         return c;
     }
 
+    private static PostReport report(String postId, String reporter) {
+        PostReport r = new PostReport();
+        r.setPostId(postId);
+        r.setReporterId(reporter);
+        r.setReason("spam");
+        return r;
+    }
+
     private static FriendRequest request(String from, String to, String status) {
         FriendRequest r = new FriendRequest();
         r.setFromUid(from);
@@ -156,11 +168,16 @@ class AccountDeletionServiceTest {
         usernames.tryClaim("bob", "bob");
 
         SocialPost own = social.savePost(post(UID));
-        SocialPost bobs = social.savePost(post("bob", UID, "carol"));
+        SocialPost bobs = post("bob", UID, "carol");
+        bobs.setCommentsCount(3);
+        bobs = social.savePost(bobs);
+        SocialPost carols = social.savePost(post("carol", "bob"));
         social.saveComment(comment(own.getId(), "bob"));
         social.saveComment(comment(bobs.getId(), UID));
+        social.saveComment(comment(bobs.getId(), UID));
         social.saveComment(comment(bobs.getId(), "carol"));
-        bobs.setCommentsCount(2);
+        social.saveReport(report(carols.getId(), UID));
+        social.saveReport(report(carols.getId(), "bob"));
 
         friends.saveRequest(request(UID, "bob", FriendRequest.STATUS_PENDING));
         friends.saveRequest(request("carol", UID, FriendRequest.STATUS_ACCEPTED));
@@ -170,6 +187,9 @@ class AccountDeletionServiceTest {
 
         notifications.save(notification(UID));
         notifications.save(notification("bob"));
+        Notification aliceLikedBobs = notification("bob");
+        aliceLikedBobs.setActorUid(UID);
+        notifications.save(aliceLikedBobs);
         tokens.save(token("t-alice", UID));
         tokens.save(token("t-bob", "bob"));
 
@@ -180,13 +200,17 @@ class AccountDeletionServiceTest {
         service.deleteAccount(UID);
 
         assertThat(usernames.byName).containsOnlyKeys("bob");
-        assertThat(social.posts).extracting(SocialPost::getId).containsExactly(bobs.getId());
-        assertThat(bobs.getLikedBy()).containsExactly("carol");
+        assertThat(social.posts).extracting(SocialPost::getId).containsExactly(bobs.getId(), carols.getId());
+        SocialPost bobsNow = social.findPost(bobs.getId()).orElseThrow();
+        assertThat(bobsNow.getLikedBy()).containsExactly("carol");
         assertThat(social.comments).extracting(Comment::getAuthorId).containsExactly("carol");
-        assertThat(bobs.getCommentsCount()).isEqualTo(1);
+        assertThat(bobsNow.getCommentsCount()).isEqualTo(1);
+        assertThat(social.findPost(carols.getId()).orElseThrow().getLikedBy()).containsExactly("bob");
+        assertThat(social.reports).extracting(PostReport::getReporterId).containsExactly("bob");
         assertThat(friends.requests).extracting(FriendRequest::getFromUid).containsExactly("bob");
         assertThat(friends.friendships).noneMatch(f -> f.getUsers().contains(UID)).hasSize(1);
         assertThat(notifications.items).extracting(Notification::getRecipientUid).containsExactly("bob");
+        assertThat(notifications.items).noneMatch(n -> UID.equals(n.getActorUid()));
         assertThat(tokens.byToken).containsOnlyKeys("t-bob");
         assertThat(billing.find(BillingOwnerType.USER, UID)).isEmpty();
 
@@ -273,12 +297,72 @@ class AccountDeletionServiceTest {
 
     @Test
     void retryAfterUserDocIsGoneStillSucceeds() throws Exception {
-        when(userRepository.findById(UID)).thenReturn(Optional.empty());
+        usernames.tryClaim("alice_runs", UID);
+        SocialPost bobs = social.savePost(post("bob", UID));
+        social.saveComment(comment(bobs.getId(), UID));
+        SocialPost counted = social.findPost(bobs.getId()).orElseThrow();
+        counted.setCommentsCount(1);
+        social.savePost(counted);
+        // The first attempt removes users/{uid}, then the Firebase delete fails.
+        User user = userRepository.findById(UID).orElseThrow();
+        when(userRepository.findById(UID)).thenReturn(Optional.of(user), Optional.empty());
+        FirebaseAuthException transientError = firebaseError(AuthErrorCode.CONFIGURATION_NOT_FOUND);
+        doThrow(transientError).doNothing().when(firebaseAuth).deleteUser(UID);
+
+        assertThatThrownBy(() -> service.deleteAccount(UID)).isSameAs(transientError);
+        assertThat(usernames.byName).doesNotContainKey("alice_runs");
+        // Someone claims the name between the attempts; the retry must not release it.
         usernames.tryClaim("alice_runs", "someone-else");
 
         service.deleteAccount(UID);
 
         assertThat(usernames.byName).containsEntry("alice_runs", "someone-else");
+        SocialPost after = social.findPost(bobs.getId()).orElseThrow();
+        assertThat(after.getLikedBy()).isEmpty();
+        assertThat(after.getCommentsCount()).isZero();
+        assertThat(social.comments).isEmpty();
+        verify(firestore, times(2)).recursiveDelete(userDoc);
+        verify(firebaseAuth, times(2)).deleteUser(UID);
+    }
+
+    @Test
+    void openCheckoutStopsBeforeAnythingIsDeleted() throws Exception {
+        BillingRecord checkout = new BillingRecord(BillingOwnerType.USER, UID);
+        checkout.setPendingCheckoutSessionId("cs_open");
+        checkout.setUpdatedAt(Instant.now().minus(Duration.ofHours(1)));
+        billing.put(checkout);
+        notifications.save(notification(UID));
+
+        assertThatThrownBy(() -> service.deleteAccount(UID)).isInstanceOf(AccountDeletionService.LiveBillingException.class);
+
+        assertThat(notifications.items).hasSize(1);
+        assertThat(billing.find(BillingOwnerType.USER, UID)).isPresent();
+        verify(firebaseAuth, never()).deleteUser(anyString());
+    }
+
+    @Test
+    void openCheckoutForAnOwnedClubStopsDeletion() throws Exception {
+        clubs.create(club("mine", UID, UID));
+        BillingRecord checkout = new BillingRecord(BillingOwnerType.CLUB, "mine");
+        checkout.setPendingCheckoutSessionId("cs_open");
+        billing.put(checkout);   // no updatedAt: cannot tell its age, so it blocks
+
+        assertThatThrownBy(() -> service.deleteAccount(UID)).isInstanceOf(AccountDeletionService.LiveBillingException.class);
+
+        assertThat(clubs.clubs).containsKey("mine");
+        verify(firebaseAuth, never()).deleteUser(anyString());
+    }
+
+    @Test
+    void checkoutOlderThanStripesExpiryDoesNotBlock() throws Exception {
+        BillingRecord stale = new BillingRecord(BillingOwnerType.USER, UID);
+        stale.setPendingCheckoutSessionId("cs_abandoned");
+        stale.setUpdatedAt(Instant.now().minus(Duration.ofHours(25)));
+        billing.put(stale);
+
+        service.deleteAccount(UID);
+
+        assertThat(billing.find(BillingOwnerType.USER, UID)).isEmpty();
         verify(firebaseAuth).deleteUser(UID);
     }
 

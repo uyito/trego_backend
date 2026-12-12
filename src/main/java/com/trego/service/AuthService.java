@@ -22,6 +22,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.Optional;
 import java.util.UUID;
@@ -157,21 +159,44 @@ public class AuthService {
     }
 
     /**
-     * True if the user pays for anything that deleting the account would orphan: their own
-     * Individual plan, or a Club plan for a club they own. billing/* is the source of truth.
-     * A plan set to cancel at period end still counts until that period ends.
+     * True if the user pays, or may be about to pay, for anything that deleting the account would
+     * orphan: their own Individual plan, or a Club plan for a club they own. billing/* is the source
+     * of truth. A plan set to cancel at period end still counts until that period ends, and so does
+     * a Checkout session that could still be completed.
      */
     public boolean hasPaidPlan(String userId) {
-        if (billingRepository.find(BillingOwnerType.USER, userId).map(AuthService::stillBilling).orElse(false)) {
+        if (billingRepository.find(BillingOwnerType.USER, userId).map(AuthService::blocksDeletion).orElse(false)) {
             return true;
         }
         for (Club club : clubRepository.findByMember(userId)) {
             if (club.isOwner(userId) && billingRepository.find(BillingOwnerType.CLUB, club.getId())
-                    .map(AuthService::stillBilling).orElse(false)) {
+                    .map(AuthService::blocksDeletion).orElse(false)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /** Stripe expires a Checkout session 24 hours after it is created (we never set a shorter expires_at). */
+    static final Duration CHECKOUT_SESSION_LIFETIME = Duration.ofHours(24);
+
+    /** Still billing, or an open Checkout that would create a subscription if completed. */
+    static boolean blocksDeletion(BillingRecord record) {
+        return stillBilling(record) || checkoutMayStillComplete(record, Instant.now());
+    }
+
+    /**
+     * A recorded Checkout session that may still be completed. The record does not store when the
+     * session was created, but it was written no later than updatedAt, so once updatedAt is more than
+     * the session lifetime ago the session has certainly expired. Without updatedAt, assume it is open.
+     */
+    static boolean checkoutMayStillComplete(BillingRecord record, Instant now) {
+        String pending = record.getPendingCheckoutSessionId();
+        if (pending == null || pending.isBlank()) {
+            return false;
+        }
+        Instant writtenBy = record.getUpdatedAt();
+        return writtenBy == null || writtenBy.plus(CHECKOUT_SESSION_LIFETIME).isAfter(now);
     }
 
     /** Entitled, or a Stripe subscription still attached that could charge again (e.g. unpaid, incomplete). */

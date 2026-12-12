@@ -20,6 +20,9 @@ import java.util.Map;
 public class AuthController {
     
     private static final Logger logger = LoggerFactory.getLogger(AuthController.class);
+
+    static final String LIVE_BILLING_MESSAGE = "Cancel your subscription, and finish or abandon any checkout you started, "
+            + "before deleting your account. An abandoned checkout stops blocking deletion 24 hours after it was started.";
     
     @Autowired
     private AuthService authService;
@@ -269,11 +272,11 @@ public class AuthController {
 
             String userId = principal.getUser().getId();
 
-            // Until deletion also cancels Stripe, refuse while a paid subscription is attached,
-            // so nobody keeps being charged for an account that no longer exists.
+            // Until deletion also cancels Stripe, refuse while a paid subscription is attached or a
+            // checkout could still create one, so nobody is charged for an account that no longer exists.
             if (authService.hasPaidPlan(userId)) {
                 return ResponseEntity.status(HttpStatus.CONFLICT)
-                    .body(ApiResponse.error("Cancel your subscription before deleting your account", "DELETE_002"));
+                    .body(ApiResponse.error(LIVE_BILLING_MESSAGE, "DELETE_002"));
             }
             
             logger.info("Account deletion request for user: {}", userId);
@@ -290,7 +293,7 @@ public class AuthController {
             
         } catch (com.trego.service.AccountDeletionService.LiveBillingException e) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
-                .body(ApiResponse.error("Cancel your subscription before deleting your account", "DELETE_002"));
+                .body(ApiResponse.error(LIVE_BILLING_MESSAGE, "DELETE_002"));
         } catch (Exception e) {
             logger.error("Account deletion failed: {}", e.getMessage(), e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)

@@ -11,6 +11,7 @@ import com.trego.model.DeviceToken;
 import com.trego.model.FriendRequest;
 import com.trego.model.Friendship;
 import com.trego.model.Notification;
+import com.trego.model.PostReport;
 import com.trego.model.SocialPost;
 import com.trego.model.User;
 import com.trego.repository.BillingRepository;
@@ -31,9 +32,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
-import java.util.LinkedHashSet;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.ExecutionException;
 
 /**
@@ -102,15 +105,16 @@ public class AccountDeletionService {
     public void deleteAccount(String uid) throws ExecutionException, InterruptedException, FirebaseAuthException {
         logger.info("Deleting account data for user: {}", uid);
 
-        // Refuse before touching anything while a subscription could still charge.
-        // The controller already checks this; this guards against a race.
-        if (billingRepository.find(BillingOwnerType.USER, uid).map(AuthService::stillBilling).orElse(false)) {
-            throw new LiveBillingException("User " + uid + " still has a live subscription");
+        // Refuse before touching anything while a subscription could still charge, or an open
+        // Checkout could still create one. The controller already checks this; this guards against a race.
+        if (billingRepository.find(BillingOwnerType.USER, uid).map(AuthService::blocksDeletion).orElse(false)) {
+            throw new LiveBillingException("User " + uid + " still has a live subscription or open checkout");
         }
         for (Club club : clubRepository.findByMember(uid)) {
             if (club.isOwner(uid) && billingRepository.find(BillingOwnerType.CLUB, club.getId())
-                    .map(AuthService::stillBilling).orElse(false)) {
-                throw new LiveBillingException("Club " + club.getId() + " owned by " + uid + " still has a live subscription");
+                    .map(AuthService::blocksDeletion).orElse(false)) {
+                throw new LiveBillingException("Club " + club.getId() + " owned by " + uid
+                        + " still has a live subscription or open checkout");
             }
         }
 
@@ -119,6 +123,10 @@ public class AccountDeletionService {
         deleteSocialData(uid);
         deleteFriendGraph(uid);
         for (Notification n : notificationRepository.findForRecipient(uid, 0)) {
+            notificationRepository.deleteById(n.getId());
+        }
+        // Their likes, comments and requests in other people's inboxes.
+        for (Notification n : notificationRepository.findByActor(uid)) {
             notificationRepository.deleteById(n.getId());
         }
         for (DeviceToken token : deviceTokenRepository.findByUid(uid)) {
@@ -162,32 +170,33 @@ public class AccountDeletionService {
         }
     }
 
-    /** Their posts with all comments on them, their comments on other posts, and their likes. */
+    /**
+     * Their posts with all comments on them, their comments and likes on other posts, and the
+     * reports they filed. Other people's posts get atomic field updates, never a full rewrite,
+     * so likes and comments added meanwhile are kept.
+     */
     private void deleteSocialData(String uid) {
-        for (SocialPost post : socialRepository.findAllPostsNewestFirst()) {
-            if (uid.equals(post.getAuthorId())) {
-                socialRepository.deleteCommentsByPost(post.getId());
-                socialRepository.deletePost(post.getId());
-            } else if (post.getLikedBy().contains(uid)) {
-                post.getLikedBy().remove(uid);
-                socialRepository.savePost(post);
-            }
+        for (SocialPost post : socialRepository.findPostsByAuthor(uid)) {
+            socialRepository.deleteCommentsByPost(post.getId());
+            socialRepository.deletePost(post.getId());
+        }
+        for (SocialPost post : socialRepository.findPostsLikedBy(uid)) {
+            socialRepository.removeLike(post.getId(), uid);
         }
 
-        Set<String> touchedPosts = new LinkedHashSet<>();
+        Map<String, List<String>> commentsByPost = new LinkedHashMap<>();
         for (Comment comment : socialRepository.findCommentsByAuthor(uid)) {
-            socialRepository.deleteComment(comment.getId());
-            touchedPosts.add(comment.getPostId());
-        }
-        // Keep the remaining posts' comment counts in step with the comments left on them.
-        for (String postId : touchedPosts) {
-            if (postId == null) {
-                continue;
+            if (comment.getPostId() == null) {
+                socialRepository.deleteComment(comment.getId());
+            } else {
+                commentsByPost.computeIfAbsent(comment.getPostId(), k -> new ArrayList<>()).add(comment.getId());
             }
-            socialRepository.findPost(postId).ifPresent(post -> {
-                post.setCommentsCount(socialRepository.findCommentsByPost(postId).size());
-                socialRepository.savePost(post);
-            });
+        }
+        // Deletes the comments and lowers each post's commentsCount by as many, together.
+        commentsByPost.forEach(socialRepository::deleteCommentsOnPost);
+
+        for (PostReport report : socialRepository.findReportsByReporter(uid)) {
+            socialRepository.deleteReport(report.getId());
         }
     }
 
@@ -212,7 +221,7 @@ public class AccountDeletionService {
         }
     }
 
-    /** A subscription that can still charge blocks deletion; the controller maps it to 409. */
+    /** A subscription that can still charge, or an open checkout, blocks deletion; the controller maps it to 409. */
     public static class LiveBillingException extends IllegalStateException {
         public LiveBillingException(String message) {
             super(message);
