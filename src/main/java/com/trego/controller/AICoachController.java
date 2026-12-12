@@ -1,18 +1,21 @@
 package com.trego.controller;
 
 import com.trego.dto.ApiResponse;
+import com.trego.security.FirebaseUserPrincipal;
+import com.trego.security.PremiumRequired;
 import com.trego.service.AICoachService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
-import java.security.Principal;
 import java.util.Map;
 
 @RestController
 @RequestMapping("/ai-coach")
+@PremiumRequired
 public class AICoachController {
     
     private static final Logger logger = LoggerFactory.getLogger(AICoachController.class);
@@ -21,36 +24,36 @@ public class AICoachController {
     private AICoachService aiCoachService;
     
     @GetMapping("/recommendations")
-    public ResponseEntity<ApiResponse<Map<String, Object>>> getPersonalizedRecommendations(Principal principal) {
+    public ResponseEntity<ApiResponse<Map<String, Object>>> getPersonalizedRecommendations(@AuthenticationPrincipal FirebaseUserPrincipal principal) {
         try {
-            logger.info("AI coach recommendations request from user: {}", principal.getName());
+            logger.info("AI coach recommendations request from user: {}", principal.getFirebaseUid());
             
-            Map<String, Object> recommendations = aiCoachService.getPersonalizedRecommendations(principal.getName());
+            Map<String, Object> recommendations = aiCoachService.getPersonalizedRecommendations(principal.getFirebaseUid());
             
             return ResponseEntity.ok(ApiResponse.success("AI coach recommendations retrieved successfully", recommendations));
             
         } catch (IllegalArgumentException e) {
-            logger.warn("AI coach recommendations access denied for user {}: {}", principal.getName(), e.getMessage());
+            logger.warn("AI coach recommendations access denied for user {}: {}", principal.getFirebaseUid(), e.getMessage());
             return ResponseEntity.status(403)
                     .body(ApiResponse.error(e.getMessage(), "ACCESS_DENIED"));
         } catch (Exception e) {
-            logger.error("AI coach recommendations failed for user {}: {}", principal.getName(), e.getMessage());
+            logger.error("AI coach recommendations failed for user {}: {}", principal.getFirebaseUid(), e.getMessage());
             return ResponseEntity.badRequest()
                     .body(ApiResponse.error("Failed to get AI coach recommendations", "AI_COACH_REC_001"));
         }
     }
     
     @GetMapping("/progress-analysis")
-    public ResponseEntity<ApiResponse<Map<String, Object>>> getProgressAnalysis(Principal principal) {
+    public ResponseEntity<ApiResponse<Map<String, Object>>> getProgressAnalysis(@AuthenticationPrincipal FirebaseUserPrincipal principal) {
         try {
-            logger.info("Progress analysis request from user: {}", principal.getName());
+            logger.info("Progress analysis request from user: {}", principal.getFirebaseUid());
             
-            Map<String, Object> analysis = aiCoachService.getProgressAnalysis(principal.getName());
+            Map<String, Object> analysis = aiCoachService.getProgressAnalysis(principal.getFirebaseUid());
             
             return ResponseEntity.ok(ApiResponse.success("Progress analysis completed successfully", analysis));
             
         } catch (Exception e) {
-            logger.error("Progress analysis failed for user {}: {}", principal.getName(), e.getMessage());
+            logger.error("Progress analysis failed for user {}: {}", principal.getFirebaseUid(), e.getMessage());
             return ResponseEntity.badRequest()
                     .body(ApiResponse.error("Failed to analyze progress", "PROGRESS_ANALYSIS_001"));
         }
@@ -59,22 +62,22 @@ public class AICoachController {
     @PostMapping("/ask")
     public ResponseEntity<ApiResponse<String>> chatWithAICoach(
             @RequestBody Map<String, Object> request,
-            Principal principal) {
+            @AuthenticationPrincipal FirebaseUserPrincipal principal) {
         
         try {
             String message = (String) request.get("message");
-            logger.info("AI coach chat request from user: {}", principal.getName());
+            logger.info("AI coach chat request from user: {}", principal.getFirebaseUid());
             
-            String response = aiCoachService.chatWithAICoach(principal.getName(), message);
+            String response = aiCoachService.chatWithAICoach(principal.getFirebaseUid(), message);
             
             return ResponseEntity.ok(ApiResponse.success("AI coach response generated", response));
             
         } catch (IllegalArgumentException e) {
-            logger.warn("AI coach chat access denied for user {}: {}", principal.getName(), e.getMessage());
+            logger.warn("AI coach chat access denied for user {}: {}", principal.getFirebaseUid(), e.getMessage());
             return ResponseEntity.status(403)
                     .body(ApiResponse.error(e.getMessage(), "ACCESS_DENIED"));
         } catch (Exception e) {
-            logger.error("AI coach chat failed for user {}: {}", principal.getName(), e.getMessage());
+            logger.error("AI coach chat failed for user {}: {}", principal.getFirebaseUid(), e.getMessage());
             return ResponseEntity.badRequest()
                     .body(ApiResponse.error("Failed to get AI coach response", "AI_COACH_CHAT_001"));
         }

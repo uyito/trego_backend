@@ -422,6 +422,186 @@ Authorization: Bearer <jwt_token>
 
 ---
 
+## Billing & Club Endpoints
+
+Trego sells two plans through Stripe Checkout:
+
+| Plan | `plan` value | Price | Who pays | What it unlocks |
+|------|--------------|-------|----------|-----------------|
+| Individual Premium | `INDIVIDUAL_PREMIUM` | $7.99 / month | one user | premium features for that user |
+| Club | `CLUB` | $99 / month | a club's owner | premium features for every member of the club |
+
+Premium features are endpoints marked `@PremiumRequired` (today: everything under `/api/ai-coach/**`).
+A user has premium while any of these hold: their Individual Premium subscription is `active`,
+`trialing` or `past_due`; they belong to a club whose Club subscription is in one of those states;
+they are inside the 7-day trial new accounts get; or they are an admin. Otherwise those endpoints
+return `403` with error code `PREMIUM_REQUIRED`.
+
+Paid state lives in Firestore at `billing/{USER|CLUB}_{ownerId}` and is written only by the
+signature-verified Stripe webhook. For individual plans the webhook also mirrors
+`subscriptionStatus` (`PREMIUM`/`FREE`) and `subscriptionId` onto `users/{uid}` for display.
+Clubs live at `clubs/{clubId}`. Clients must not be able to write either collection
+(see Firestore security rules).
+
+### Payment flow
+1. App calls `POST /api/billing/checkout` and opens the returned `url` (Stripe-hosted checkout).
+2. Buyer pays; Stripe redirects to `BILLING_SUCCESS_URL?session_id=...`.
+3. Stripe calls `POST /api/billing/webhook`; the subscription becomes active in Firestore.
+4. App polls `GET /api/billing/subscription` until `premium` is `true` (usually a few seconds).
+5. To change card, see invoices or cancel, the app calls `POST /api/billing/portal` and opens the `url`.
+
+### 1. List Plans
+**GET** `/api/billing/plans` (authenticated)
+
+**Response (200 OK):**
+```json
+{
+  "success": true,
+  "message": "Plans retrieved",
+  "data": [
+    {"plan": "INDIVIDUAL_PREMIUM", "name": "Trego Premium", "unitAmountCents": 799, "currency": "usd",
+     "interval": "month", "ownerType": "USER", "available": true},
+    {"plan": "CLUB", "name": "Trego Club", "unitAmountCents": 9900, "currency": "usd",
+     "interval": "month", "ownerType": "CLUB", "available": true}
+  ]
+}
+```
+`available` is `false` until the server has that plan's Stripe price configured.
+
+### 2. Start Checkout
+**POST** `/api/billing/checkout` (authenticated)
+
+**Request Body:**
+```json
+{ "plan": "INDIVIDUAL_PREMIUM" }
+```
+or, for a club (caller must be the club's owner):
+```json
+{ "plan": "CLUB", "clubId": "club_id" }
+```
+
+**Response (200 OK):**
+```json
+{
+  "success": true,
+  "message": "Checkout session created",
+  "data": { "sessionId": "cs_test_...", "url": "https://checkout.stripe.com/c/pay/cs_test_..." }
+}
+```
+
+**Error Responses:**
+- `400 INVALID_PLAN`: `plan` missing or unknown
+- `400 CLUB_ID_REQUIRED`: `plan` is `CLUB` and no `clubId`
+- `403 NOT_CLUB_OWNER`: caller is a member, not the owner
+- `404 CLUB_NOT_FOUND`: no such club, or caller is not in it
+- `409 ALREADY_SUBSCRIBED`: that user or club already has an active subscription (use the portal)
+- `502 EXT_002`: Stripe returned an error
+- `503 BILLING_NOT_CONFIGURED`: Stripe keys, price or redirect URLs not set on the server
+
+### 3. Open Customer Portal
+**POST** `/api/billing/portal` (authenticated)
+
+**Request Body** (optional; omit or send `{}` for your own subscription):
+```json
+{ "clubId": "club_id" }
+```
+
+**Response (200 OK):**
+```json
+{ "success": true, "message": "Billing portal session created",
+  "data": { "url": "https://billing.stripe.com/p/session/..." } }
+```
+
+**Error Responses:** `403 NOT_CLUB_OWNER`, `404 CLUB_NOT_FOUND`, `404 NO_BILLING_ACCOUNT`
+(never started checkout), `502 EXT_002`, `503 BILLING_NOT_CONFIGURED`.
+
+### 4. Current Subscription
+**GET** `/api/billing/subscription` (authenticated)
+
+**Response (200 OK):**
+```json
+{
+  "success": true,
+  "message": "Subscription status retrieved",
+  "data": {
+    "premium": true,
+    "premiumSource": "INDIVIDUAL",
+    "individual": {
+      "plan": "INDIVIDUAL_PREMIUM", "status": "active", "active": true,
+      "currentPeriodEnd": "2027-01-12T04:00:00Z", "cancelAtPeriodEnd": false
+    },
+    "clubs": [
+      { "clubId": "club_id", "name": "Lakeside Runners", "role": "OWNER",
+        "subscription": { "plan": "CLUB", "status": "active", "active": true,
+                          "currentPeriodEnd": "2027-01-12T04:00:00Z", "cancelAtPeriodEnd": false } }
+    ]
+  }
+}
+```
+`premiumSource` is `INDIVIDUAL`, `CLUB`, `TRIAL` or `ADMIN`, or absent when `premium` is `false`.
+`individual` is absent if the user never had an Individual subscription; a club's `subscription`
+is absent if the club never subscribed. `status` is Stripe's subscription status.
+
+### 5. Stripe Webhook
+**POST** `/api/billing/webhook` (public; called by Stripe only)
+
+Requires the `Stripe-Signature` header; the raw body is verified against `STRIPE_WEBHOOK_SECRET`
+(5-minute tolerance). Handles `checkout.session.completed` and
+`customer.subscription.created|updated|deleted`; other events are acknowledged and ignored.
+Events older than the last applied one for that owner are ignored, so out-of-order delivery is safe.
+
+**Response (200 OK):** `{"success": true, "data": {"outcome": "APPLIED" | "IGNORED"}}`
+
+**Error Responses:** `400 INVALID_SIGNATURE`, `400 INVALID_PAYLOAD`,
+`503 WEBHOOK_NOT_CONFIGURED` (Stripe retries non-2xx responses).
+
+### 6. Create Club
+**POST** `/api/clubs` (authenticated) — body `{ "name": "Lakeside Runners" }` (2 to 80 characters).
+The caller becomes owner and first member.
+
+**Response (201 Created):**
+```json
+{ "success": true, "message": "Club created",
+  "data": { "id": "club_id", "name": "Lakeside Runners", "ownerId": "uid", "role": "OWNER",
+            "memberCount": 1, "memberIds": ["uid"], "joinCode": "K7QX2MPA",
+            "subscriptionActive": false, "createdAt": "2026-12-12T04:00:00Z" } }
+```
+`memberIds` and `joinCode` are only returned to the owner. Errors: `400 INVALID_CLUB_NAME`.
+
+### 7. My Clubs
+**GET** `/api/clubs/mine` (authenticated) — clubs the caller owns or belongs to (array of the club object above).
+
+### 8. Get Club
+**GET** `/api/clubs/{clubId}` (authenticated, members only) — errors: `404 CLUB_NOT_FOUND`.
+
+### 9. Join Club
+**POST** `/api/clubs/join` (authenticated) — body `{ "code": "K7QX2MPA" }` (case-insensitive).
+Errors: `404 INVALID_JOIN_CODE`.
+
+### 10. Remove Member / Leave Club
+**DELETE** `/api/clubs/{clubId}/members/{memberId}` (authenticated). The owner can remove any
+member; a member can remove themself. Errors: `400 OWNER_CANNOT_LEAVE`, `403 NOT_CLUB_OWNER`,
+`404 CLUB_NOT_FOUND`, `404 MEMBER_NOT_FOUND`.
+
+### Billing configuration (server environment)
+
+| Variable | Example | Notes |
+|----------|---------|-------|
+| `STRIPE_SECRET_KEY` | `sk_test_...` | Test-mode key until launch |
+| `STRIPE_WEBHOOK_SECRET` | `whsec_...` | Signing secret of the webhook endpoint below |
+| `STRIPE_PRICE_INDIVIDUAL_MONTHLY` | `price_...` | Recurring $7.99/month price |
+| `STRIPE_PRICE_CLUB_MONTHLY` | `price_...` | Recurring $99/month price |
+| `BILLING_SUCCESS_URL` | `https://app.example/billing/success` | `session_id={CHECKOUT_SESSION_ID}` is appended if absent |
+| `BILLING_CANCEL_URL` | `https://app.example/billing/cancel` | |
+| `BILLING_PORTAL_RETURN_URL` | `https://app.example/settings/billing` | |
+
+In Stripe: create the two recurring prices, add a webhook endpoint at
+`https://<backend>/api/billing/webhook` for `checkout.session.completed` and
+`customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`,
+and turn on the customer portal (Settings → Billing → Customer portal).
+
+---
+
 ## Health & Monitoring Endpoints
 
 ### 1. Application Health
@@ -722,6 +902,13 @@ sequenceDiagram
 - `EXT_002`: Stripe payment error
 - `EXT_003`: Email service error
 
+### Billing Errors
+- `PREMIUM_REQUIRED`: Endpoint needs an active subscription, club membership or trial
+- `INVALID_PLAN`, `CLUB_ID_REQUIRED`, `ALREADY_SUBSCRIBED`, `NO_BILLING_ACCOUNT`: Checkout / portal request problems
+- `BILLING_NOT_CONFIGURED`, `WEBHOOK_NOT_CONFIGURED`: Stripe settings missing on the server
+- `INVALID_SIGNATURE`, `INVALID_PAYLOAD`: Webhook rejected
+- `CLUB_NOT_FOUND`, `NOT_CLUB_OWNER`, `INVALID_CLUB_NAME`, `INVALID_JOIN_CODE`, `OWNER_CANNOT_LEAVE`, `MEMBER_NOT_FOUND`: Club requests
+
 ---
 
 ## Testing Examples
@@ -788,4 +975,10 @@ export FIREBASE_PROJECT_ID="your-firebase-project"
 export JWT_SECRET="your-256-bit-secret-key"
 export OPENAI_API_KEY="sk-your-openai-key"
 export STRIPE_SECRET_KEY="sk_test_your-stripe-key"
+export STRIPE_WEBHOOK_SECRET="whsec_your-webhook-secret"
+export STRIPE_PRICE_INDIVIDUAL_MONTHLY="price_test_individual"
+export STRIPE_PRICE_CLUB_MONTHLY="price_test_club"
+export BILLING_SUCCESS_URL="http://localhost:3000/billing/success"
+export BILLING_CANCEL_URL="http://localhost:3000/billing/cancel"
+export BILLING_PORTAL_RETURN_URL="http://localhost:3000/settings/billing"
 ```

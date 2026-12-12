@@ -81,6 +81,7 @@ com.trego/
 - `JWT_SECRET`: JWT signing secret (256-bit minimum)
 - `OPENAI_API_KEY`: OpenAI API key for AI features
 - `STRIPE_SECRET_KEY`: Stripe secret key for payments
+- `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_INDIVIDUAL_MONTHLY`, `STRIPE_PRICE_CLUB_MONTHLY`, `BILLING_SUCCESS_URL`, `BILLING_CANCEL_URL`, `BILLING_PORTAL_RETURN_URL`: billing (see API_DOCUMENTATION.md, "Billing configuration")
 
 ### Key Configuration Files
 - `src/main/resources/application.yml`: Main Spring configuration
@@ -102,6 +103,9 @@ All endpoints are prefixed with `/api` (configured via `server.servlet.context-p
 
 Main endpoint groups:
 - `/api/auth/*`: Authentication and user management
+- `/api/billing/*`: Plans, Stripe Checkout, customer portal, subscription status, Stripe webhook
+- `/api/clubs/*`: Clubs (owner pays the Club plan; members get premium)
+- Premium-only endpoints carry `@PremiumRequired` (enforced by `PremiumGateInterceptor`)
 - `/actuator/*`: Health checks and metrics (health, info, metrics, prometheus)
 
 ## Development Notes

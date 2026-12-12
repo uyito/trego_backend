@@ -38,6 +38,9 @@ public class AICoachService {
     
     @Autowired
     private OpenAIService openAIService;
+
+    @Autowired
+    private PremiumAccessService premiumAccessService;
     
     public Map<String, Object> getPersonalizedRecommendations(String userId) throws ExecutionException, InterruptedException {
         logger.info("Getting personalized recommendations for user: {}", userId);
@@ -48,7 +51,7 @@ public class AICoachService {
         }
         
         User user = userOpt.get();
-        if (!user.isPremiumUser() && !user.isTrialActive()) {
+        if (!premiumAccessService.hasPremium(user)) {
             throw new IllegalArgumentException("AI Coach requires premium subscription");
         }
         
@@ -127,7 +130,7 @@ public class AICoachService {
         }
         
         User user = userOpt.get();
-        if (!user.isPremiumUser() && !user.isTrialActive()) {
+        if (!premiumAccessService.hasPremium(user)) {
             throw new IllegalArgumentException("AI Coach chat requires premium subscription");
         }
         
