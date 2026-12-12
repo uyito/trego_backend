@@ -637,6 +637,188 @@ re-reads each subscription at that version anyway, but a matching endpoint avoid
 
 ---
 
+## Challenge Endpoints
+
+Challenges are group goals ("10 workouts in 30 days") under `/api/social/challenges`. Like the
+other `/api/social/*` endpoints, and unlike billing, responses use flat top-level keys
+(`success`, `challenge`, `challenges`, `leaderboard`) because the Flutter `SocialService` reads
+them straight off the response body. Errors are `{ "success": false, "message": "...", "code": "..." }`.
+Every endpoint returns `401 AUTH_REQUIRED` without a signed-in user.
+
+Challenges are stored at `challenges/{id}` and written only by the backend; the app's realtime
+listener reads the `name`, `participants`, `status` and `lastUpdate` fields of challenges the user
+is in (`firestore.rules` on the rules branch lets participants read them and nobody write them).
+Self-reported progress is stored at `challenge_progress/{challengeId}_{uid}` (backend only).
+
+**Types and progress.** `type` is one of `workouts`, `steps`, `distance`, `calories`,
+`weight_loss` (units: workouts, steps, km, calories, kg lost). Progress counts only activity
+between `startDate` and `endDate`:
+- `workouts` and `distance` come from activity the backend already has (`progressSource:
+  "activity"`): each GPS run in `users/{uid}/runs` and each completed logged session in
+  `workoutSessions` counts as one workout, and their `distance` values (km) add up for distance.
+- `steps`, `calories` and `weight_loss` (`progressSource: "self_reported"`): the app does not send
+  this data to the backend, so each participant reports their own running total with
+  `POST /progress` below.
+
+**Status** is `upcoming` (before `startDate`), `active`, or `completed` (from `endDate`). Status
+changes are written back to the challenge document so the realtime listener sees them.
+
+**Visibility.** A challenge is visible to its participants, to everyone if `isPublic` is `true`,
+and to anyone who has its `inviteCode` if it is private. Otherwise every endpoint answers
+`404 CHALLENGE_NOT_FOUND`, so private challenges don't reveal that they exist.
+
+### Challenge object
+```json
+{
+  "id": "challenge_id",
+  "title": "10 workouts in December",
+  "description": "Log ten sessions",
+  "type": "workouts",
+  "unit": "workouts",
+  "target": 10,
+  "duration": 30,
+  "startDate": "2026-12-01T12:00:00Z",
+  "endDate": "2026-12-31T12:00:00Z",
+  "status": "active",
+  "isPublic": false,
+  "maxParticipants": 20,
+  "participantsCount": 3,
+  "creatorId": "uid",
+  "creatorName": "Alex Doe",
+  "isCreator": true,
+  "isParticipating": true,
+  "progressSource": "activity",
+  "userProgress": 4.0,
+  "isCompleted": false,
+  "inviteCode": "K7QX2MPA",
+  "createdAt": "2026-12-01T12:00:00Z"
+}
+```
+`userProgress` is the caller's progress, `null` when they are not participating. `isCompleted`
+means the caller reached `target`. `inviteCode` is only returned to participants of a private
+challenge. Names are the user's first and last name, else their username; never their email.
+
+### 1. Create Challenge
+**POST** `/api/social/challenges` (authenticated)
+
+**Request Body:**
+```json
+{
+  "title": "10 workouts in December",
+  "description": "Log ten sessions",
+  "type": "workouts",
+  "target": 10,
+  "duration": 30,
+  "isPublic": true,
+  "maxParticipants": null,
+  "startDate": "2026-12-01"
+}
+```
+- `title`: required, 3 to 80 characters. `description`: optional, up to 500.
+- `type`: one of the five types above. `target`: whole number from 1 to 10,000,000.
+- `duration`: whole number of days, 1 to 365. `endDate` is `startDate` + `duration` days.
+- `startDate`: optional ISO-8601 date or date-time (a bare date means 00:00 UTC); defaults to now;
+  from yesterday up to 90 days ahead.
+- `isPublic`: optional, default `true`. Private challenges get an 8-character `inviteCode`.
+- `maxParticipants`: optional, 2 to 100. Every challenge holds at most 100 participants.
+
+The creator joins automatically.
+
+**Response (200 OK):** `{ "success": true, "challenge": { ...challenge object... } }`
+
+**Error Responses:** `400 INVALID_TITLE`, `400 INVALID_DESCRIPTION`, `400 INVALID_TYPE`,
+`400 INVALID_TARGET`, `400 INVALID_DURATION`, `400 INVALID_START_DATE`, `400 INVALID_VISIBILITY`,
+`400 INVALID_MAX_PARTICIPANTS`, `400 INVALID_REQUEST` (body is not valid JSON).
+
+### 2. List Challenges
+**GET** `/api/social/challenges?isPublic=true` (authenticated)
+
+Without `isPublic=true`: the challenges the caller is in, in any status (so ended ones show as
+`completed`). With `isPublic=true`: those plus public challenges the caller can still join
+(`upcoming` or `active`, up to 100). Newest first.
+
+**Response (200 OK):** `{ "success": true, "challenges": [ ...challenge objects... ] }`
+
+### 3. Get Challenge
+**GET** `/api/social/challenges/{id}?code=K7QX2MPA` (authenticated)
+
+`code` is only needed to preview a private challenge you have not joined yet.
+
+**Response (200 OK):** `{ "success": true, "challenge": { ... } }`
+
+**Error Responses:** `404 CHALLENGE_NOT_FOUND`.
+
+### 4. Join Challenge
+**POST** `/api/social/challenges/{id}/join` (authenticated)
+
+No body is needed for a public challenge. For a private one send the invite code, either as
+`{ "inviteCode": "K7QX2MPA" }` or as `?code=K7QX2MPA` (case-insensitive). Joining is allowed while
+the challenge is `upcoming` or `active`. Joining a challenge you are already in succeeds and
+changes nothing.
+
+**Response (200 OK):** `{ "success": true, "challenge": { ... } }`
+
+**Error Responses:** `404 CHALLENGE_NOT_FOUND` (unknown, or private and no valid code),
+`409 CHALLENGE_ENDED`, `409 CHALLENGE_FULL`.
+
+### 5. Leave Challenge
+**POST** `/api/social/challenges/{id}/leave` (authenticated)
+
+Leaving a challenge you are not in succeeds with `left: false`. Nobody can leave after the end
+date, so final standings stay intact. If the creator leaves, the participant who joined earliest
+becomes the creator. If the last participant leaves, the challenge is cancelled and disappears
+from every endpoint.
+
+**Response (200 OK):** `{ "success": true, "left": true }`
+
+**Error Responses:** `404 CHALLENGE_NOT_FOUND` (unknown, or private and you are not in it),
+`409 CHALLENGE_ENDED`.
+
+### 6. Challenge Leaderboard
+**GET** `/api/social/challenges/{id}/leaderboard` (authenticated, participants only)
+
+**Response (200 OK):**
+```json
+{
+  "success": true,
+  "challenge": { "...": "challenge object" },
+  "leaderboard": [
+    { "rank": 1, "userId": "uid_b", "name": "Sam Lee", "progress": 6.0, "percent": 60,
+      "isCompleted": false, "isMe": false, "joinedAt": "2026-12-01T13:00:00Z" },
+    { "rank": 2, "userId": "uid_a", "name": "Alex Doe", "progress": 4.0, "percent": 40,
+      "isCompleted": false, "isMe": true, "joinedAt": "2026-12-01T12:00:00Z" },
+    { "rank": 2, "userId": "uid_c", "name": "Kim Park", "progress": 4.0, "percent": 40,
+      "isCompleted": false, "isMe": false, "joinedAt": "2026-12-02T09:00:00Z" }
+  ]
+}
+```
+Sorted by `progress` (highest first); equal progress shares a rank and the earlier joiner is
+listed first. `percent` is capped at 100.
+
+**Error Responses:** `403 NOT_A_PARTICIPANT` (public challenge you have not joined),
+`404 CHALLENGE_NOT_FOUND`.
+
+### 7. Report Progress
+**POST** `/api/social/challenges/{id}/progress` (authenticated, participants only)
+
+For `steps`, `calories` and `weight_loss` challenges. Sends the caller's running total, which
+replaces the previous value (so retries are safe):
+```json
+{ "value": 12000 }
+```
+
+**Response (200 OK):** `{ "success": true, "challenge": { ... } }` with the new `userProgress`.
+
+**Error Responses:** `400 INVALID_PROGRESS` (`value` missing, not a number, below 0 or above
+10,000,000), `400 PROGRESS_FROM_ACTIVITY` (workouts and distance challenges track progress
+automatically), `403 NOT_A_PARTICIPANT`, `404 CHALLENGE_NOT_FOUND`, `409 CHALLENGE_NOT_ACTIVE`.
+
+### Errors on challenge endpoints
+Besides the codes above: `400 INVALID_REQUEST` (malformed JSON or request),
+`503 STORAGE_UNAVAILABLE` (Firestore unavailable, retry), `500 SERVER_ERROR`.
+
+---
+
 ## Health & Monitoring Endpoints
 
 ### 1. Application Health
@@ -945,6 +1127,15 @@ sequenceDiagram
 - `BILLING_NOT_CONFIGURED`, `WEBHOOK_NOT_CONFIGURED`: Stripe settings missing on the server
 - `INVALID_SIGNATURE`, `INVALID_PAYLOAD`: Webhook rejected
 - `CLUB_NOT_FOUND`, `NOT_CLUB_OWNER`, `INVALID_CLUB_NAME`, `INVALID_JOIN_CODE`, `CLUB_FULL`, `OWNER_CANNOT_LEAVE`, `MEMBER_NOT_FOUND`: Club requests
+
+### Challenge Errors
+- `AUTH_REQUIRED`: No signed-in user
+- `INVALID_TITLE`, `INVALID_DESCRIPTION`, `INVALID_TYPE`, `INVALID_TARGET`, `INVALID_DURATION`, `INVALID_START_DATE`, `INVALID_VISIBILITY`, `INVALID_MAX_PARTICIPANTS`: Create request problems
+- `CHALLENGE_NOT_FOUND`: Unknown challenge, or private and not visible to the caller
+- `NOT_A_PARTICIPANT`: Leaderboard or progress for a challenge the caller has not joined
+- `CHALLENGE_ENDED`, `CHALLENGE_FULL`, `CHALLENGE_NOT_ACTIVE`: Join, leave or progress not allowed right now
+- `INVALID_PROGRESS`, `PROGRESS_FROM_ACTIVITY`: Progress report problems
+- `INVALID_REQUEST`, `STORAGE_UNAVAILABLE`, `SERVER_ERROR`: Malformed request or server failure
 
 ---
 

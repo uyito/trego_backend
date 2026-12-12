@@ -106,6 +106,7 @@ Main endpoint groups:
 - `/api/auth/*`: Authentication and user management
 - `/api/billing/*`: Plans, Stripe Checkout, customer portal, subscription status, Stripe webhook
 - `/api/clubs/*`: Clubs (owner pays the Club plan; members get premium)
+- `/api/social/challenges/*`: Challenges (create/list/get/join/leave, leaderboard, self-reported progress); `challenges/**` and `challenge_progress/**` are server-written
 - Premium-only endpoints carry `@PremiumRequired` (enforced by `PremiumGateInterceptor`)
 - `/actuator/*`: Health checks and metrics (health, info, metrics, prometheus)
 
