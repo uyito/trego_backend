@@ -7,8 +7,13 @@ import com.google.firebase.auth.UserRecord;
 import com.trego.dto.AuthResponse;
 import com.trego.dto.ProfileUpdateRequest;
 import com.trego.dto.RegisterRequest;
+import com.trego.model.BillingOwnerType;
+import com.trego.model.BillingRecord;
+import com.trego.model.Club;
 import com.trego.model.User;
 import com.trego.model.UserProfile;
+import com.trego.repository.BillingRepository;
+import com.trego.repository.ClubRepository;
 import com.trego.repository.UserProfileRepository;
 import com.trego.repository.UserRepository;
 import com.trego.security.JwtUtil;
@@ -44,10 +49,21 @@ public class AuthService {
     
     @Autowired
     private EmailService emailService;
+
+    @Autowired
+    private BillingRepository billingRepository;
+
+    @Autowired
+    private ClubRepository clubRepository;
     
     public AuthResponse registerUser(RegisterRequest request) throws FirebaseAuthException, ExecutionException, InterruptedException {
         logger.info("Registering new user with email: {}", request.getEmail());
         
+        // Refuse before creating anything if tokens can't be issued, so a retry doesn't hit "already exists".
+        if (!jwtUtil.isSecretUsable()) {
+            throw new IllegalStateException("JWT signing is disabled: JWT_SECRET is not configured");
+        }
+
         // Check if user already exists
         if (userRepository.emailExists(request.getEmail())) {
             throw new IllegalArgumentException("User with this email already exists");
@@ -108,40 +124,61 @@ public class AuthService {
         }
     }
     
-    public AuthResponse loginUser(String email, String password) throws ExecutionException, InterruptedException {
-        logger.info("User login attempt for email: {}", email);
-        
-        Optional<User> userOpt = userRepository.findByEmail(email);
+    /**
+     * Exchanges a Firebase ID token for Trego access and refresh tokens.
+     * Firebase has already checked the password (or Google/Apple sign-in) on the device;
+     * verifying the ID token here is what proves who the caller is.
+     */
+    public AuthResponse loginWithFirebaseToken(String idToken)
+            throws FirebaseAuthException, ExecutionException, InterruptedException {
+        FirebaseToken decoded = firebaseAuth.verifyIdToken(idToken);
+        Optional<User> userOpt = syncFirebaseUser(decoded);
         if (userOpt.isEmpty()) {
             throw new IllegalArgumentException("User not found");
         }
-        
         User user = userOpt.get();
-        
         if (!user.isActive()) {
             throw new IllegalArgumentException("User account is disabled");
         }
-        
-        // Update last login
-        user.setLastLogin(LocalDateTime.now());
-        userRepository.update(user);
-        
-        // Generate JWT tokens
+
         String accessToken = jwtUtil.generateToken(user.getId(), user.getEmail(), "USER");
         String refreshToken = jwtUtil.generateRefreshToken(user.getId());
-        
         AuthResponse response = AuthResponse.fromUserWithTokens(user, accessToken, refreshToken, jwtUtil.getTokenExpirationTime());
-        
-        // Include profile if it exists
         try {
-            Optional<UserProfile> profileOpt = userProfileRepository.findByUserId(user.getId());
-            profileOpt.ifPresent(response::setProfile);
+            userProfileRepository.findByUserId(user.getId()).ifPresent(response::setProfile);
         } catch (Exception e) {
             logger.warn("Failed to load user profile for {}: {}", user.getId(), e.getMessage());
         }
-        
-        logger.info("User login successful for: {}", email);
+        logger.info("Login successful for user {}", user.getId());
         return response;
+    }
+
+    /**
+     * True if the user pays for anything that deleting the account would orphan: their own
+     * Individual plan, or a Club plan for a club they own. billing/* is the source of truth.
+     * A plan set to cancel at period end still counts until that period ends.
+     */
+    public boolean hasPaidPlan(String userId) {
+        if (billingRepository.find(BillingOwnerType.USER, userId).map(AuthService::stillBilling).orElse(false)) {
+            return true;
+        }
+        for (Club club : clubRepository.findByMember(userId)) {
+            if (club.isOwner(userId) && billingRepository.find(BillingOwnerType.CLUB, club.getId())
+                    .map(AuthService::stillBilling).orElse(false)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Entitled, or a Stripe subscription still attached that could charge again (e.g. unpaid, incomplete). */
+    private static boolean stillBilling(BillingRecord record) {
+        if (record.isEntitled()) {
+            return true;
+        }
+        String status = record.getStatus();
+        return record.getStripeSubscriptionId() != null
+                && !"canceled".equals(status) && !"incomplete_expired".equals(status);
     }
     
     public Optional<User> syncFirebaseUser(FirebaseToken firebaseToken) throws ExecutionException, InterruptedException {
@@ -156,6 +193,11 @@ public class AuthService {
             User user = existingUser.get();
             user.setLastLogin(LocalDateTime.now());
             user.setEmailVerified(firebaseToken.isEmailVerified());
+            // Sign-up syncs before the app sets the display name, which leaves
+            // the placeholder name. Fill it in once the token carries a name.
+            if (hasPlaceholderName(user) && name != null && !name.isBlank()) {
+                applyName(user, name);
+            }
             userRepository.update(user);
             return Optional.of(user);
         }
@@ -165,14 +207,7 @@ public class AuthService {
         user.setEmail(email);
         user.setEmailVerified(firebaseToken.isEmailVerified());
         
-        if (name != null && name.contains(" ")) {
-            String[] nameParts = name.split(" ", 2);
-            user.setFirstName(nameParts[0]);
-            user.setLastName(nameParts[1]);
-        } else {
-            user.setFirstName(name != null ? name : "User");
-            user.setLastName("");
-        }
+        applyName(user, name);
         
         user.setActive(true);
         user.setLastLogin(LocalDateTime.now());
@@ -185,8 +220,33 @@ public class AuthService {
         return Optional.of(savedUser);
     }
     
+    static final String PLACEHOLDER_FIRST_NAME = "User";
+
+    static boolean hasPlaceholderName(User user) {
+        return PLACEHOLDER_FIRST_NAME.equals(user.getFirstName())
+                && (user.getLastName() == null || user.getLastName().isEmpty());
+    }
+
+    static void applyName(User user, String name) {
+        String trimmed = name == null ? "" : name.trim();
+        if (trimmed.isEmpty()) {
+            user.setFirstName(PLACEHOLDER_FIRST_NAME);
+            user.setLastName("");
+        } else if (trimmed.contains(" ")) {
+            String[] nameParts = trimmed.split("\\s+", 2);
+            user.setFirstName(nameParts[0]);
+            user.setLastName(nameParts[1]);
+        } else {
+            user.setFirstName(trimmed);
+            user.setLastName("");
+        }
+    }
+
     public String refreshToken(String refreshToken) throws ExecutionException, InterruptedException {
         logger.info("Refreshing access token");
+        if (!jwtUtil.isSecretUsable()) {
+            throw new IllegalStateException("JWT signing is disabled: JWT_SECRET is not configured");
+        }
         
         if (!jwtUtil.isRefreshToken(refreshToken) || jwtUtil.isTokenExpired(refreshToken)) {
             throw new IllegalArgumentException("Invalid or expired refresh token");
@@ -292,24 +352,6 @@ public class AuthService {
         return AuthResponse.fromUser(user);
     }
 
-    public void verifyEmail(String userId, String verificationCode) throws ExecutionException, InterruptedException {
-        logger.info("Verifying email for user: {}", userId);
-        
-        // In a real implementation, you would validate the verification code
-        // For now, we'll just mark the email as verified
-        
-        Optional<User> userOpt = findUserById(userId);
-        if (userOpt.isEmpty()) {
-            throw new IllegalArgumentException("User not found");
-        }
-        
-        User user = userOpt.get();
-        user.setEmailVerified(true);
-        userRepository.update(user);
-        
-        logger.info("Email verified successfully for user: {}", userId);
-    }
-    
     public void deleteUser(String userId) throws ExecutionException, InterruptedException, FirebaseAuthException {
         logger.info("Deleting user: {}", userId);
         

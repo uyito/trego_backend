@@ -37,9 +37,8 @@ public abstract class FirestoreRepository<T extends BaseEntity> {
         
         Map<String, Object> data = entity.toFirestoreMap();
         
-        ApiFuture<WriteResult> future = firestore.collection(collectionName)
-                .document(entity.getId())
-                .set(data);
+        ApiFuture<WriteResult> future = write(firestore.collection(collectionName)
+                .document(entity.getId()), data);
         
         WriteResult result = future.get();
         logger.debug("Entity saved successfully at: {}", result.getUpdateTime());
@@ -47,6 +46,21 @@ public abstract class FirestoreRepository<T extends BaseEntity> {
         return entity;
     }
     
+    /**
+     * Whether writes merge into the existing document instead of replacing it.
+     * Override to return true for collections that other clients also write
+     * (e.g. users/{uid}, where the app stores its own profile fields).
+     * Off by default because merge deep-merges map fields, so a key removed
+     * from a map would otherwise never be deleted.
+     */
+    protected boolean mergeOnWrite() {
+        return false;
+    }
+
+    private ApiFuture<WriteResult> write(DocumentReference ref, Map<String, Object> data) {
+        return mergeOnWrite() ? ref.set(data, SetOptions.merge()) : ref.set(data);
+    }
+
     public Optional<T> findById(String id) throws ExecutionException, InterruptedException {
         logger.debug("Finding entity by id: {} in collection: {}", id, collectionName);
         
@@ -57,7 +71,7 @@ public abstract class FirestoreRepository<T extends BaseEntity> {
         if (document.exists()) {
             Map<String, Object> data = document.getData();
             if (data != null) {
-                T entity = mapper.apply(data);
+                T entity = mapper.apply(withDocumentId(data, document.getId()));
                 logger.debug("Entity found: {}", id);
                 return Optional.of(entity);
             }
@@ -76,7 +90,7 @@ public abstract class FirestoreRepository<T extends BaseEntity> {
         List<T> entities = documents.stream()
                 .map(doc -> {
                     Map<String, Object> data = doc.getData();
-                    return mapper.apply(data);
+                    return mapper.apply(withDocumentId(data, doc.getId()));
                 })
                 .collect(Collectors.toList());
         
@@ -94,7 +108,7 @@ public abstract class FirestoreRepository<T extends BaseEntity> {
         List<T> entities = documents.stream()
                 .map(doc -> {
                     Map<String, Object> data = doc.getData();
-                    return mapper.apply(data);
+                    return mapper.apply(withDocumentId(data, doc.getId()));
                 })
                 .collect(Collectors.toList());
         
@@ -112,7 +126,7 @@ public abstract class FirestoreRepository<T extends BaseEntity> {
         List<T> entities = documents.stream()
                 .map(doc -> {
                     Map<String, Object> data = doc.getData();
-                    return mapper.apply(data);
+                    return mapper.apply(withDocumentId(data, doc.getId()));
                 })
                 .collect(Collectors.toList());
         
@@ -140,7 +154,7 @@ public abstract class FirestoreRepository<T extends BaseEntity> {
         List<T> entities = documents.stream()
                 .map(doc -> {
                     Map<String, Object> data = doc.getData();
-                    return mapper.apply(data);
+                    return mapper.apply(withDocumentId(data, doc.getId()));
                 })
                 .collect(Collectors.toList());
         
@@ -158,9 +172,8 @@ public abstract class FirestoreRepository<T extends BaseEntity> {
         entity.updateTimestamp();
         Map<String, Object> data = entity.toFirestoreMap();
         
-        ApiFuture<WriteResult> future = firestore.collection(collectionName)
-                .document(entity.getId())
-                .set(data);
+        ApiFuture<WriteResult> future = write(firestore.collection(collectionName)
+                .document(entity.getId()), data);
         
         WriteResult result = future.get();
         logger.debug("Entity updated successfully at: {}", result.getUpdateTime());
@@ -211,7 +224,7 @@ public abstract class FirestoreRepository<T extends BaseEntity> {
         List<T> entities = documents.stream()
                 .map(doc -> {
                     Map<String, Object> data = doc.getData();
-                    return mapper.apply(data);
+                    return mapper.apply(withDocumentId(data, doc.getId()));
                 })
                 .collect(Collectors.toList());
         
@@ -231,7 +244,11 @@ public abstract class FirestoreRepository<T extends BaseEntity> {
             entity.updateTimestamp();
             
             DocumentReference docRef = firestore.collection(collectionName).document(entity.getId());
-            batch.set(docRef, entity.toFirestoreMap());
+            if (mergeOnWrite()) {
+                batch.set(docRef, entity.toFirestoreMap(), SetOptions.merge());
+            } else {
+                batch.set(docRef, entity.toFirestoreMap());
+            }
         }
         
         ApiFuture<List<WriteResult>> future = batch.commit();
@@ -239,4 +256,18 @@ public abstract class FirestoreRepository<T extends BaseEntity> {
         
         logger.debug("Batch save completed: {} entities saved", results.size());
     }
+
+    /**
+     * Documents written by the app (e.g. users/{uid} on sign-up) don't carry an "id" field;
+     * the document id is the id.
+     */
+    static Map<String, Object> withDocumentId(Map<String, Object> data, String documentId) {
+        if (data == null || data.get("id") != null) {
+            return data;
+        }
+        Map<String, Object> copy = new HashMap<>(data);
+        copy.put("id", documentId);
+        return copy;
+    }
+
 }

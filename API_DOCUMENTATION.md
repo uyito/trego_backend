@@ -56,6 +56,7 @@ Register a new user account with email and password.
 
 **Error Responses:**
 - `400 Bad Request`: Invalid input data or email already exists
+- `503 AUTH_008`: server `JWT_SECRET` not configured (nothing is created)
 - `500 Internal Server Error`: Firebase or server error
 
 ---
@@ -63,15 +64,21 @@ Register a new user account with email and password.
 ### 2. User Login
 **POST** `/api/auth/login`
 
-Authenticate user and return access tokens.
+Exchange a Firebase ID token for Trego access and refresh tokens. The app signs in with
+Firebase first (email/password, Google or Apple); Firebase checks the password, and the ID token
+proves it. The server never accepts an email and password on their own.
 
 **Request Body:**
 ```json
 {
-  "email": "user@example.com",
-  "password": "securePassword123"
+  "idToken": "<Firebase ID token from user.getIdToken()>",
+  "provider": "firebase"
 }
 ```
+
+**Errors:** `401 AUTH_007` when `idToken` is missing; `401 AUTH_001` when it is invalid or expired;
+`503 AUTH_008` when the server's `JWT_SECRET` is not configured (Firebase ID tokens still work as
+`Authorization: Bearer` on every other endpoint).
 
 **Response (200 OK):**
 ```json
@@ -93,14 +100,16 @@ Authenticate user and return access tokens.
 ```
 
 **Error Responses:**
-- `401 Unauthorized`: Invalid credentials
-- `403 Forbidden`: Account disabled or email not verified
-- `400 Bad Request`: Invalid input format
+- `401 AUTH_007`: no `idToken` in the request
+- `401 AUTH_001`: invalid or expired ID token, or the account is disabled
+- `503 AUTH_008`: server `JWT_SECRET` not configured
 
 ---
 
 ### 3. Firebase User Sync
 **POST** `/api/auth/firebase-sync`
+
+> **Not implemented.** `/auth/login` with an `idToken` does this, and any request carrying a valid Firebase ID token also creates the user on first sight.
 
 Sync an existing Firebase user with the backend system.
 
@@ -156,15 +165,14 @@ Get a new access token using refresh token.
   "message": "Token refreshed successfully",
   "data": {
     "accessToken": "new_jwt_access_token",
-    "refreshToken": "new_jwt_refresh_token",
     "expiresIn": 86400000
   }
 }
 ```
 
 **Error Responses:**
-- `401 Unauthorized`: Invalid or expired refresh token
-- `403 Forbidden`: Refresh token revoked
+- `401 AUTH_004`: Invalid or expired refresh token (the same refresh token stays valid until it expires; no rotation)
+- `503 AUTH_008`: server `JWT_SECRET` not configured
 
 ---
 
@@ -210,6 +218,8 @@ Authorization: Bearer <jwt_token>
 ---
 
 ### 6. Verify Email Address
+
+> **Not implemented on the server (returns `501 AUTH_USE_FIREBASE`).** Use Firebase in the app: `sendEmailVerification()` / `sendPasswordResetEmail()`. The request/response below is the old design, kept for reference.
 **POST** `/api/auth/verify-email`
 
 Verify user's email address using verification code.
@@ -237,6 +247,8 @@ Verify user's email address using verification code.
 ---
 
 ### 7. Forgot Password
+
+> **Not implemented on the server (returns `501 AUTH_USE_FIREBASE`).** Use Firebase in the app: `sendEmailVerification()` / `sendPasswordResetEmail()`. The request/response below is the old design, kept for reference.
 **POST** `/api/auth/forgot-password`
 
 Send password reset email to user.
@@ -263,6 +275,8 @@ Send password reset email to user.
 ---
 
 ### 8. Reset Password
+
+> **Not implemented on the server (returns `501 AUTH_USE_FIREBASE`).** Use Firebase in the app: `sendEmailVerification()` / `sendPasswordResetEmail()`. The request/response below is the old design, kept for reference.
 **POST** `/api/auth/reset-password`
 
 Reset user password using reset token.
@@ -292,28 +306,22 @@ Reset user password using reset token.
 ### 9. Logout User
 **POST** `/api/auth/logout`
 
-Logout user and invalidate tokens.
+Signs out on this device. Trego tokens are stateless, so nothing is revoked on the server:
+the app discards its tokens and signs out of Firebase. Other devices stay signed in.
 
 **Headers:**
 ```
-Authorization: Bearer <jwt_token>
-```
-
-**Request Body:**
-```json
-{
-  "refreshToken": "jwt_refresh_token"
-}
+Authorization: Bearer <jwt_token or Firebase ID token>
 ```
 
 **Response (200 OK):**
 ```json
 {
   "success": true,
-  "message": "Logout successful",
+  "message": "Signed out on this device",
   "data": {
     "loggedOut": true,
-    "tokensRevoked": true
+    "tokensRevoked": false
   }
 }
 ```
@@ -391,6 +399,8 @@ Authorization: Bearer <jwt_token>
 ---
 
 ### 11. Delete Account
+
+> Requires `{"confirmDeletion": "true"}`. Returns `409 DELETE_002` while a paid subscription is attached (cancel it in the billing portal first).
 **DELETE** `/api/auth/account`
 
 Permanently delete user account and all associated data.
@@ -911,13 +921,15 @@ sequenceDiagram
 ## Error Codes
 
 ### Authentication Errors
-- `AUTH_001`: Invalid credentials
-- `AUTH_002`: Account disabled
-- `AUTH_003`: Email not verified
-- `AUTH_004`: Token expired
-- `AUTH_005`: Invalid token format
-- `AUTH_006`: User not found
-- `AUTH_007`: Email already exists
+- `AUTH_001`: Invalid credentials (invalid or expired Firebase ID token, or disabled account)
+- `AUTH_002`: Login failed (unexpected server error)
+- `AUTH_003`: Authentication required
+- `AUTH_004`: Invalid refresh token
+- `AUTH_005`: Token refresh failed (unexpected server error)
+- `AUTH_007`: Login request has no Firebase `idToken`
+- `AUTH_008`: Sign-in temporarily unavailable (server `JWT_SECRET` not configured)
+- `AUTH_USE_FIREBASE`: Handled by Firebase in the app (verify email, forgot/reset password)
+- `DELETE_002`: Account has an active paid plan (own Individual plan or a club it owns); cancel it first
 
 ### Validation Errors
 - `VAL_001`: Required field missing
@@ -969,8 +981,8 @@ curl -X POST http://localhost:8080/api/auth/register \
 curl -X POST http://localhost:8080/api/auth/login \
   -H "Content-Type: application/json" \
   -d '{
-    "email": "test@example.com",
-    "password": "securePassword123"
+    "idToken": "FIREBASE_ID_TOKEN",
+    "provider": "firebase"
   }'
 ```
 
