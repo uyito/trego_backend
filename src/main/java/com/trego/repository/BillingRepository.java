@@ -26,4 +26,7 @@ public interface BillingRepository {
      * so existing readers of the user document see the same state. Writes only those two fields.
      */
     void mirrorUserSubscription(String uid, String subscriptionStatus, String subscriptionId);
+
+    /** Delete one owner's record; no-op if absent. */
+    void delete(BillingOwnerType ownerType, String ownerId);
 }

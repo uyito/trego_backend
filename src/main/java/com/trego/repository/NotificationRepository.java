@@ -19,6 +19,9 @@ public interface NotificationRepository {
     /** Recipient's notifications, newest first, capped at [limit]. */
     List<Notification> findForRecipient(String recipientUid, int limit);
 
+    /** Notifications in anyone's inbox that [actorUid] caused (liked, commented, followed, ...). */
+    List<Notification> findByActor(String actorUid);
+
     /** Count of unread notifications for the recipient. */
     int unreadCount(String recipientUid);
 

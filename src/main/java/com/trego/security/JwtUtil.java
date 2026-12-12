@@ -20,10 +20,48 @@ public class JwtUtil {
     
     private static final Logger logger = LoggerFactory.getLogger(JwtUtil.class);
     
+    /** The placeholder committed in application.yml. Anyone can read it, so it must never sign tokens. */
+    static final String PLACEHOLDER_SECRET = "your-secret-key-here-change-in-production";
+    private static final int MIN_SECRET_BYTES = 32;
+
     @Autowired
     private JwtConfig jwtConfig;
+
+    private volatile Boolean secretUsable;
+
+    /**
+     * True when JWT_SECRET is set to something other than the public placeholder and is at least
+     * 256 bits. When false, Trego tokens are neither issued nor accepted (Firebase tokens still work),
+     * so a missing env var can never let someone forge tokens.
+     */
+    public boolean isSecretUsable() {
+        if (secretUsable == null) {
+            String secret = jwtConfig.getSecret();
+            boolean usable = secret != null
+                    && !PLACEHOLDER_SECRET.equals(secret)
+                    // .env.example and README ship another public placeholder containing this phrase
+                    && !secret.toLowerCase(java.util.Locale.ROOT).contains("change-in-production")
+                    && secret.getBytes(StandardCharsets.UTF_8).length >= MIN_SECRET_BYTES;
+            if (!usable) {
+                logger.error("JWT_SECRET is missing, the placeholder, or shorter than {} bytes: "
+                        + "Trego tokens are disabled; Firebase ID tokens still work", MIN_SECRET_BYTES);
+            } else {
+                logger.info("JWT secret configured");
+            }
+            secretUsable = usable;
+        }
+        return secretUsable;
+    }
+
+    @jakarta.annotation.PostConstruct
+    void checkSecretAtStartup() {
+        isSecretUsable();
+    }
     
     private SecretKey getSigningKey() {
+        if (!isSecretUsable()) {
+            throw new IllegalStateException("JWT signing is disabled: JWT_SECRET is not configured");
+        }
         byte[] keyBytes = jwtConfig.getSecret().getBytes(StandardCharsets.UTF_8);
         return Keys.hmacShaKeyFor(keyBytes);
     }
@@ -92,7 +130,7 @@ public class JwtUtil {
                     .parseSignedClaims(token)
                     .getPayload();
         } catch (JwtException e) {
-            logger.error("Failed to parse JWT token: {}", e.getMessage());
+            logger.debug("Failed to parse JWT token: {}", e.getMessage());
             throw e;
         }
     }
@@ -118,21 +156,27 @@ public class JwtUtil {
     }
     
     public Boolean isAccessToken(String token) {
+        if (!isSecretUsable()) {
+            return false;
+        }
         try {
             String tokenType = getTokenTypeFromToken(token);
             return "access".equals(tokenType);
         } catch (JwtException e) {
-            logger.error("Error checking token type: {}", e.getMessage());
+            logger.debug("Error checking token type: {}", e.getMessage());
             return false;
         }
     }
     
     public Boolean isRefreshToken(String token) {
+        if (!isSecretUsable()) {
+            return false;
+        }
         try {
             String tokenType = getTokenTypeFromToken(token);
             return "refresh".equals(tokenType);
         } catch (JwtException e) {
-            logger.error("Error checking token type: {}", e.getMessage());
+            logger.debug("Error checking token type: {}", e.getMessage());
             return false;
         }
     }

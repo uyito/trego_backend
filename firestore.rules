@@ -5,13 +5,10 @@ rules_version = '2';
 // The backend uses the Firebase Admin SDK, which ignores these rules. They only limit what
 // the apps can do when they talk to Firestore directly with a user's Firebase sign-in.
 //
-// What they add over the old example in config/README.md:
-//   - billing/** and clubs/** are written only by the backend. Paid status comes from
-//     Stripe's signed webhook; a phone must not be able to mark itself as paid or add
-//     itself to a club.
-//   - On users/{uid}, a person can still edit their own profile but not the fields that
-//     grant access: roles, subscriptionStatus, subscriptionId, trialEndDate.
-// Everything else keeps the old behaviour (any signed-in user), so the apps keep working.
+// Default: deny. The Flutter app only reads and writes its own users/{uid} tree directly
+// (runs, logs, goals, achievements, tdee, mealPlan, streak, ...). Everything shared between
+// users (posts, friendships, usernames, profiles, device tokens, notifications, billing,
+// clubs) goes through the backend API, which checks who may see what.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -19,37 +16,47 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isOwner(userId) {
+      return signedIn() && request.auth.uid == userId;
+    }
+
     function protectedUserFields() {
-      return ['roles', 'subscriptionStatus', 'subscriptionId', 'trialEndDate'];
+      return ['roles', 'subscriptionStatus', 'subscriptionId', 'trialEndDate', 'isActive'];
     }
 
-    // Billing state: the app reads it through GET /api/billing/subscription.
-    match /billing/{doc=**} {
-      allow read, write: if false;
-    }
-
-    // Clubs: created, joined and left through /api/clubs, which checks codes and limits.
-    match /clubs/{doc=**} {
-      allow read, write: if false;
-    }
-
+    // A person's own account document. Nobody else can read it (it holds email and phone).
+    // They can edit their profile but not the fields that grant access.
     match /users/{userId} {
-      allow read: if signedIn();
-      allow create: if signedIn() && request.auth.uid == userId
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId)
         && !request.resource.data.keys().hasAny(protectedUserFields());
-      allow update: if signedIn() && request.auth.uid == userId
+      allow update: if isOwner(userId)
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny(protectedUserFields());
-      allow delete: if signedIn() && request.auth.uid == userId;
+      allow delete: if isOwner(userId);
 
-      // Subcollections under a user (not the user document itself): unchanged.
+      // Everything under a user (runs with GPS routes, logs, weight, photos, achievements...):
+      // only that user.
       match /{subcollection}/{doc=**} {
-        allow read, write: if signedIn();
+        allow read, write: if isOwner(userId);
       }
     }
 
-    // All other collections: unchanged from the previous rules.
-    match /{collection}/{doc=**} {
-      allow read, write: if signedIn() && !(collection in ['billing', 'clubs', 'users']);
+    // Challenge invitations the app listens for: only participants can read, the backend writes.
+    match /challenges/{challengeId} {
+      allow read: if signedIn() && request.auth.uid in resource.data.participants;
+      allow write: if false;
+    }
+
+    // Shared recipe templates: readable by signed-in users, written only by the backend.
+    match /recipe_templates/{templateId} {
+      allow read: if signedIn();
+      allow write: if false;
+    }
+
+    // Everything else, including billing/**, clubs/**, userProfiles, social_posts,
+    // social_friendships, usernames, device_tokens and notifications: backend only.
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

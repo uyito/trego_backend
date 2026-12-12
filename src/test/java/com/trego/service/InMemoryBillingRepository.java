@@ -41,6 +41,11 @@ public class InMemoryBillingRepository implements BillingRepository {
         userMirror.put(uid, new String[]{subscriptionStatus, subscriptionId});
     }
 
+    @Override
+    public synchronized void delete(BillingOwnerType ownerType, String ownerId) {
+        records.remove(BillingRecord.documentId(ownerType, ownerId));
+    }
+
     public void put(BillingRecord r) {
         records.put(r.documentId(), r.copy());
     }

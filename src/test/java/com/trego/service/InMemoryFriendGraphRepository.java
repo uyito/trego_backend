@@ -73,6 +73,20 @@ public class InMemoryFriendGraphRepository implements FriendGraphRepository {
     }
 
     @Override
+    public List<FriendRequest> findRequestsInvolving(String uid) {
+        List<FriendRequest> out = new ArrayList<>();
+        for (FriendRequest r : requests) {
+            if (uid.equals(r.getFromUid()) || uid.equals(r.getToUid())) out.add(r);
+        }
+        return out;
+    }
+
+    @Override
+    public void deleteRequest(String id) {
+        requests.removeIf(r -> id.equals(r.getId()));
+    }
+
+    @Override
     public Friendship saveFriendship(Friendship friendship) {
         if (friendship.getId() == null) {
             friendship.setId(UUID.randomUUID().toString());

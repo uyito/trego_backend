@@ -1,5 +1,6 @@
 package com.trego.controller;
 
+import com.google.firebase.auth.FirebaseAuthException;
 import com.trego.dto.*;
 import com.trego.security.FirebaseUserPrincipal;
 import com.trego.service.AuthService;
@@ -16,10 +17,12 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/auth")
-@CrossOrigin(origins = "*", maxAge = 3600)
 public class AuthController {
     
     private static final Logger logger = LoggerFactory.getLogger(AuthController.class);
+
+    static final String LIVE_BILLING_MESSAGE = "Cancel your subscription, and finish or abandon any checkout you started, "
+            + "before deleting your account. An abandoned checkout stops blocking deletion 24 hours after it was started.";
     
     @Autowired
     private AuthService authService;
@@ -42,6 +45,11 @@ public class AuthController {
             logger.warn("Registration failed - validation error: {}", e.getMessage());
             return ResponseEntity.badRequest()
                 .body(ApiResponse.error(e.getMessage(), "VAL_001"));
+
+        } catch (IllegalStateException e) {
+            logger.error("Registration unavailable: {}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .body(ApiResponse.error("Sign-up is temporarily unavailable", "AUTH_008"));
                 
         } catch (Exception e) {
             logger.error("Registration failed - unexpected error: {}", e.getMessage(), e);
@@ -50,21 +58,30 @@ public class AuthController {
         }
     }
     
+    /**
+     * Exchange a Firebase ID token for Trego tokens. Passwords are checked by Firebase on the
+     * device, never here: a request with only email and password is refused.
+     */
     @PostMapping("/login")
     public ResponseEntity<ApiResponse<AuthResponse>> login(@Valid @RequestBody AuthRequest request) {
+        if (request.getIdToken() == null || request.getIdToken().isBlank()) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                .body(ApiResponse.error("Sign in with Firebase and send its idToken", "AUTH_007"));
+        }
         try {
-            logger.info("Login request received for email: {}", request.getEmail());
-            
-            AuthResponse authResponse = authService.loginUser(request.getEmail(), request.getPassword());
-            
-            ApiResponse<AuthResponse> response = ApiResponse.success("Login successful", authResponse);
-            return ResponseEntity.ok(response);
-            
-        } catch (IllegalArgumentException e) {
-            logger.warn("Login failed for {}: {}", request.getEmail(), e.getMessage());
+            AuthResponse authResponse = authService.loginWithFirebaseToken(request.getIdToken());
+            return ResponseEntity.ok(ApiResponse.success("Login successful", authResponse));
+
+        } catch (FirebaseAuthException | IllegalArgumentException e) {
+            logger.warn("Login failed: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                 .body(ApiResponse.error("Invalid credentials", "AUTH_001"));
-                
+
+        } catch (IllegalStateException e) {
+            logger.error("Login unavailable: {}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .body(ApiResponse.error("Sign-in is temporarily unavailable", "AUTH_008"));
+
         } catch (Exception e) {
             logger.error("Login failed - unexpected error: {}", e.getMessage(), e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -97,6 +114,11 @@ public class AuthController {
             logger.warn("Token refresh failed: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                 .body(ApiResponse.error("Invalid refresh token", "AUTH_004"));
+
+        } catch (IllegalStateException e) {
+            logger.error("Token refresh unavailable: {}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .body(ApiResponse.error("Sign-in is temporarily unavailable", "AUTH_008"));
                 
         } catch (Exception e) {
             logger.error("Token refresh failed - unexpected error: {}", e.getMessage(), e);
@@ -189,104 +211,15 @@ public class AuthController {
         }
     }
 
-    @PostMapping("/verify-email")
-    public ResponseEntity<ApiResponse<Map<String, Object>>> verifyEmail(@RequestBody Map<String, String> request) {
-        try {
-            String email = request.get("email");
-            String verificationCode = request.get("verificationCode");
-            
-            if (email == null || verificationCode == null) {
-                return ResponseEntity.badRequest()
-                    .body(ApiResponse.error("Email and verification code are required", "VAL_004"));
-            }
-            
-            logger.info("Email verification request for: {}", email);
-            
-            // Find user by email and verify
-            var userOpt = authService.findUserByEmail(email);
-            if (userOpt.isEmpty()) {
-                return ResponseEntity.badRequest()
-                    .body(ApiResponse.error("User not found", "AUTH_006"));
-            }
-            
-            authService.verifyEmail(userOpt.get().getId(), verificationCode);
-            
-            Map<String, Object> result = Map.of(
-                "emailVerified", true,
-                "verifiedAt", java.time.LocalDateTime.now()
-            );
-            
-            ApiResponse<Map<String, Object>> response = ApiResponse.success("Email verified successfully", result);
-            return ResponseEntity.ok(response);
-            
-        } catch (IllegalArgumentException e) {
-            logger.warn("Email verification failed: {}", e.getMessage());
-            return ResponseEntity.badRequest()
-                .body(ApiResponse.error(e.getMessage(), "VER_001"));
-                
-        } catch (Exception e) {
-            logger.error("Email verification failed: {}", e.getMessage(), e);
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(ApiResponse.error("Email verification failed. Please try again.", "VER_002"));
-        }
-    }
-    
-    @PostMapping("/forgot-password")
-    public ResponseEntity<ApiResponse<Map<String, Object>>> forgotPassword(@RequestBody Map<String, String> request) {
-        try {
-            String email = request.get("email");
-            if (email == null || email.isEmpty()) {
-                return ResponseEntity.badRequest()
-                    .body(ApiResponse.error("Email is required", "VAL_005"));
-            }
-            
-            logger.info("Forgot password request for: {}", email);
-            
-            // In a real implementation, generate and send reset token
-            Map<String, Object> result = Map.of(
-                "email", email,
-                "resetTokenSent", true,
-                "message", "If an account with this email exists, a password reset link has been sent."
-            );
-            
-            ApiResponse<Map<String, Object>> response = ApiResponse.success("Password reset email sent", result);
-            return ResponseEntity.ok(response);
-            
-        } catch (Exception e) {
-            logger.error("Forgot password failed: {}", e.getMessage(), e);
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(ApiResponse.error("Password reset request failed. Please try again.", "RESET_001"));
-        }
-    }
-    
-    @PostMapping("/reset-password")
-    public ResponseEntity<ApiResponse<Map<String, Object>>> resetPassword(@RequestBody Map<String, String> request) {
-        try {
-            String email = request.get("email");
-            String resetToken = request.get("resetToken");
-            String newPassword = request.get("newPassword");
-            
-            if (email == null || resetToken == null || newPassword == null) {
-                return ResponseEntity.badRequest()
-                    .body(ApiResponse.error("Email, reset token, and new password are required", "VAL_006"));
-            }
-            
-            logger.info("Password reset request for: {}", email);
-            
-            // In a real implementation, validate reset token and update password in Firebase
-            Map<String, Object> result = Map.of(
-                "passwordResetAt", java.time.LocalDateTime.now(),
-                "message", "Password has been reset successfully"
-            );
-            
-            ApiResponse<Map<String, Object>> response = ApiResponse.success("Password reset successfully", result);
-            return ResponseEntity.ok(response);
-            
-        } catch (Exception e) {
-            logger.error("Password reset failed: {}", e.getMessage(), e);
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(ApiResponse.error("Password reset failed. Please try again.", "RESET_002"));
-        }
+    /*
+     * Email verification and password reset are done by Firebase in the app
+     * (sendEmailVerification / sendPasswordResetEmail). These endpoints used to report
+     * success without doing anything; they now say so honestly.
+     */
+    @PostMapping({"/verify-email", "/forgot-password", "/reset-password"})
+    public ResponseEntity<ApiResponse<Map<String, Object>>> handledByFirebase() {
+        return ResponseEntity.status(HttpStatus.NOT_IMPLEMENTED)
+            .body(ApiResponse.error("This is handled by Firebase in the app", "AUTH_USE_FIREBASE"));
     }
     
     @PostMapping("/logout")
@@ -302,14 +235,16 @@ public class AuthController {
             String userId = principal.getUser().getId();
             logger.info("Logout request for user: {}", userId);
             
-            // In a real implementation, you might invalidate tokens in a blacklist
+            // Trego tokens are stateless: signing out means the app discards its tokens and signs
+            // out of Firebase on this device. Nothing is revoked server-side, and other devices
+            // stay signed in.
             Map<String, Object> result = Map.of(
                 "loggedOut", true,
-                "tokensRevoked", true,
+                "tokensRevoked", false,
                 "loggedOutAt", java.time.LocalDateTime.now()
             );
             
-            ApiResponse<Map<String, Object>> response = ApiResponse.success("Logout successful", result);
+            ApiResponse<Map<String, Object>> response = ApiResponse.success("Signed out on this device", result);
             return ResponseEntity.ok(response);
             
         } catch (Exception e) {
@@ -322,22 +257,28 @@ public class AuthController {
     @DeleteMapping("/account")
     public ResponseEntity<ApiResponse<Map<String, Object>>> deleteAccount(
             @AuthenticationPrincipal FirebaseUserPrincipal principal,
-            @RequestBody Map<String, String> request) {
+            @RequestBody(required = false) Map<String, String> request) {
         try {
             if (principal == null || principal.getUser() == null) {
                 return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                     .body(ApiResponse.error("Authentication required", "AUTH_003"));
             }
             
-            String password = request.get("password");
-            Boolean confirmDeletion = Boolean.parseBoolean(request.get("confirmDeletion"));
-            
-            if (!Boolean.TRUE.equals(confirmDeletion)) {
+            boolean confirmDeletion = request != null && Boolean.parseBoolean(request.get("confirmDeletion"));
+            if (!confirmDeletion) {
                 return ResponseEntity.badRequest()
                     .body(ApiResponse.error("Account deletion must be confirmed", "VAL_007"));
             }
-            
+
             String userId = principal.getUser().getId();
+
+            // Until deletion also cancels Stripe, refuse while a paid subscription is attached or a
+            // checkout could still create one, so nobody is charged for an account that no longer exists.
+            if (authService.hasPaidPlan(userId)) {
+                return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiResponse.error(LIVE_BILLING_MESSAGE, "DELETE_002"));
+            }
+            
             logger.info("Account deletion request for user: {}", userId);
             
             authService.deleteUser(userId);
@@ -350,6 +291,9 @@ public class AuthController {
             ApiResponse<Map<String, Object>> response = ApiResponse.success("Account deleted successfully", result);
             return ResponseEntity.ok(response);
             
+        } catch (com.trego.service.AccountDeletionService.LiveBillingException e) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(ApiResponse.error(LIVE_BILLING_MESSAGE, "DELETE_002"));
         } catch (Exception e) {
             logger.error("Account deletion failed: {}", e.getMessage(), e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
