@@ -63,15 +63,21 @@ Register a new user account with email and password.
 ### 2. User Login
 **POST** `/api/auth/login`
 
-Authenticate user and return access tokens.
+Exchange a Firebase ID token for Trego access and refresh tokens. The app signs in with
+Firebase first (email/password, Google or Apple); Firebase checks the password, and the ID token
+proves it. The server never accepts an email and password on their own.
 
 **Request Body:**
 ```json
 {
-  "email": "user@example.com",
-  "password": "securePassword123"
+  "idToken": "<Firebase ID token from user.getIdToken()>",
+  "provider": "firebase"
 }
 ```
+
+**Errors:** `401 AUTH_007` when `idToken` is missing; `401 AUTH_001` when it is invalid or expired;
+`503 AUTH_008` when the server's `JWT_SECRET` is not configured (Firebase ID tokens still work as
+`Authorization: Bearer` on every other endpoint).
 
 **Response (200 OK):**
 ```json
@@ -210,6 +216,8 @@ Authorization: Bearer <jwt_token>
 ---
 
 ### 6. Verify Email Address
+
+> **Not implemented on the server (returns `501 AUTH_USE_FIREBASE`).** Use Firebase in the app: `sendEmailVerification()` / `sendPasswordResetEmail()`. The request/response below is the old design, kept for reference.
 **POST** `/api/auth/verify-email`
 
 Verify user's email address using verification code.
@@ -237,6 +245,8 @@ Verify user's email address using verification code.
 ---
 
 ### 7. Forgot Password
+
+> **Not implemented on the server (returns `501 AUTH_USE_FIREBASE`).** Use Firebase in the app: `sendEmailVerification()` / `sendPasswordResetEmail()`. The request/response below is the old design, kept for reference.
 **POST** `/api/auth/forgot-password`
 
 Send password reset email to user.
@@ -263,6 +273,8 @@ Send password reset email to user.
 ---
 
 ### 8. Reset Password
+
+> **Not implemented on the server (returns `501 AUTH_USE_FIREBASE`).** Use Firebase in the app: `sendEmailVerification()` / `sendPasswordResetEmail()`. The request/response below is the old design, kept for reference.
 **POST** `/api/auth/reset-password`
 
 Reset user password using reset token.
@@ -391,6 +403,8 @@ Authorization: Bearer <jwt_token>
 ---
 
 ### 11. Delete Account
+
+> Requires `{"confirmDeletion": "true"}`. Returns `409 DELETE_002` while a paid subscription is attached (cancel it in the billing portal first).
 **DELETE** `/api/auth/account`
 
 Permanently delete user account and all associated data.

@@ -108,40 +108,38 @@ public class AuthService {
         }
     }
     
-    public AuthResponse loginUser(String email, String password) throws ExecutionException, InterruptedException {
-        logger.info("User login attempt for email: {}", email);
-        
-        Optional<User> userOpt = userRepository.findByEmail(email);
+    /**
+     * Exchanges a Firebase ID token for Trego access and refresh tokens.
+     * Firebase has already checked the password (or Google/Apple sign-in) on the device;
+     * verifying the ID token here is what proves who the caller is.
+     */
+    public AuthResponse loginWithFirebaseToken(String idToken)
+            throws FirebaseAuthException, ExecutionException, InterruptedException {
+        FirebaseToken decoded = firebaseAuth.verifyIdToken(idToken);
+        Optional<User> userOpt = syncFirebaseUser(decoded);
         if (userOpt.isEmpty()) {
             throw new IllegalArgumentException("User not found");
         }
-        
         User user = userOpt.get();
-        
         if (!user.isActive()) {
             throw new IllegalArgumentException("User account is disabled");
         }
-        
-        // Update last login
-        user.setLastLogin(LocalDateTime.now());
-        userRepository.update(user);
-        
-        // Generate JWT tokens
+
         String accessToken = jwtUtil.generateToken(user.getId(), user.getEmail(), "USER");
         String refreshToken = jwtUtil.generateRefreshToken(user.getId());
-        
         AuthResponse response = AuthResponse.fromUserWithTokens(user, accessToken, refreshToken, jwtUtil.getTokenExpirationTime());
-        
-        // Include profile if it exists
         try {
-            Optional<UserProfile> profileOpt = userProfileRepository.findByUserId(user.getId());
-            profileOpt.ifPresent(response::setProfile);
+            userProfileRepository.findByUserId(user.getId()).ifPresent(response::setProfile);
         } catch (Exception e) {
             logger.warn("Failed to load user profile for {}: {}", user.getId(), e.getMessage());
         }
-        
-        logger.info("User login successful for: {}", email);
+        logger.info("Login successful for user {}", user.getId());
         return response;
+    }
+
+    /** Signs the user out everywhere by revoking their Firebase refresh tokens. */
+    public void revokeSessions(String userId) throws FirebaseAuthException {
+        firebaseAuth.revokeRefreshTokens(userId);
     }
     
     public Optional<User> syncFirebaseUser(FirebaseToken firebaseToken) throws ExecutionException, InterruptedException {
@@ -292,24 +290,6 @@ public class AuthService {
         return AuthResponse.fromUser(user);
     }
 
-    public void verifyEmail(String userId, String verificationCode) throws ExecutionException, InterruptedException {
-        logger.info("Verifying email for user: {}", userId);
-        
-        // In a real implementation, you would validate the verification code
-        // For now, we'll just mark the email as verified
-        
-        Optional<User> userOpt = findUserById(userId);
-        if (userOpt.isEmpty()) {
-            throw new IllegalArgumentException("User not found");
-        }
-        
-        User user = userOpt.get();
-        user.setEmailVerified(true);
-        userRepository.update(user);
-        
-        logger.info("Email verified successfully for user: {}", userId);
-    }
-    
     public void deleteUser(String userId) throws ExecutionException, InterruptedException, FirebaseAuthException {
         logger.info("Deleting user: {}", userId);
         

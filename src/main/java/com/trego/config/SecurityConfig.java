@@ -43,7 +43,12 @@ public class SecurityConfig {
                 .requestMatchers(
                     "/actuator/**",
                     "/health",
-                    "/auth/**",
+                    "/auth/register",
+                    "/auth/login",
+                    "/auth/refresh",
+                    "/auth/verify-email",
+                    "/auth/forgot-password",
+                    "/auth/reset-password",
                     "/public/**",
                     "/billing/webhook", // Stripe; trusted only via its signature header
                     "/error" // so error responses keep their real status instead of 401

@@ -138,10 +138,11 @@ public class FirebaseAuthenticationFilter extends OncePerRequestFilter {
             path = path.substring(contextPath.length());
         }
         
-        // Check if this is a public endpoint that doesn't require authentication
+        // Skip only endpoints that never need a caller. /auth/** is NOT skipped: /auth/me,
+        // /auth/profile, /auth/username, /auth/logout and /auth/account need the principal.
+        // The filter never rejects a request on its own, so public /auth endpoints still work.
         return path.startsWith("/actuator/") || 
                path.equals("/health") ||
-               path.startsWith("/auth/") ||
                path.startsWith("/public/");
     }
 }

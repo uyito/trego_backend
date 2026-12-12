@@ -2,19 +2,26 @@ package com.trego.dto;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.constraints.Email;
-import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.Size;
 
 public class AuthRequest {
     
+    /**
+     * Firebase ID token from the app's Firebase sign-in (email/password, Google or Apple).
+     * The server never checks passwords itself: Firebase does, and this token proves it.
+     */
+    @JsonProperty("idToken")
+    private String idToken;
+
+    @JsonProperty("provider")
+    private String provider;
+
+    /** Accepted for backwards compatibility but never trusted on its own. */
     @JsonProperty("email")
     @Email(message = "Please provide a valid email address")
-    @NotBlank(message = "Email is required")
     private String email;
     
+    /** Ignored: a password alone can't be verified here. Kept so old clients get a clear 401, not a 400. */
     @JsonProperty("password")
-    @NotBlank(message = "Password is required")
-    @Size(min = 8, message = "Password must be at least 8 characters long")
     private String password;
     
     public AuthRequest() {}
@@ -25,6 +32,22 @@ public class AuthRequest {
     }
     
     // Getters and Setters
+    public String getIdToken() {
+        return idToken;
+    }
+
+    public void setIdToken(String idToken) {
+        this.idToken = idToken;
+    }
+
+    public String getProvider() {
+        return provider;
+    }
+
+    public void setProvider(String provider) {
+        this.provider = provider;
+    }
+
     public String getEmail() {
         return email;
     }
