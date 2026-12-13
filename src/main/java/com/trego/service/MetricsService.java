@@ -76,22 +76,24 @@ public class MetricsService {
         Map<String, WeeklyMetricsDto> weeklyByIsoWeek = new HashMap<>();
 
         for (RunRecord run : runs) {
-            long paceSecPerKm = run.getDistanceKm() > 0
+            // A run with no recorded time has no real pace; keep it out of the pace PRs.
+            boolean hasPace = run.getDistanceKm() > 0 && run.getDurationMs() > 0;
+            long paceSecPerKm = hasPace
                     ? Math.round((run.getDurationMs() / 1000.0) / run.getDistanceKm())
                     : Long.MAX_VALUE;
 
             // PRs
-            if (run.getDistanceKm() >= 1.0) {
+            if (hasPace && run.getDistanceKm() >= 1.0) {
                 if (prs.getFastest1k() == null || paceSecPerKm < prs.getFastest1k().getPaceSecPerKm()) {
                     prs.setFastest1k(makePacePr(run, paceSecPerKm));
                 }
             }
-            if (run.getDistanceKm() >= 5.0) {
+            if (hasPace && run.getDistanceKm() >= 5.0) {
                 if (prs.getFastest5k() == null || paceSecPerKm < prs.getFastest5k().getPaceSecPerKm()) {
                     prs.setFastest5k(makePacePr(run, paceSecPerKm));
                 }
             }
-            if (run.getDistanceKm() >= 10.0) {
+            if (hasPace && run.getDistanceKm() >= 10.0) {
                 if (prs.getFastest10k() == null || paceSecPerKm < prs.getFastest10k().getPaceSecPerKm()) {
                     prs.setFastest10k(makePacePr(run, paceSecPerKm));
                 }

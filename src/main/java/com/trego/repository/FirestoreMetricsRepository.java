@@ -31,17 +31,45 @@ public class FirestoreMetricsRepository implements MetricsRepository {
                     .get().get();
             List<RunRecord> out = new ArrayList<>(snap.size());
             for (DocumentSnapshot d : snap.getDocuments()) {
-                out.add(new RunRecord(
-                        d.getId(),
-                        ((Number) d.get("distance")).doubleValue(),
-                        ((Number) d.get("duration")).longValue(),
-                        ((Timestamp) d.get("startTime")).toSqlTimestamp().toInstant()
-                ));
+                RunRecord run = toRunRecord(d.getId(), d.getData());
+                if (run != null) out.add(run);
             }
             return out;
         } catch (InterruptedException | ExecutionException e) {
             throw new RuntimeException("readRuns failed for " + uid, e);
         }
+    }
+
+    /**
+     * Maps one users/{uid}/runs document to a RunRecord.
+     *
+     * <p>The app's Run.toMap writes {@code durationSeconds} (whole seconds),
+     * {@code distance} (km) and {@code startTime} (Timestamp). Older test data
+     * used {@code duration} in milliseconds, so that is read as a fallback.
+     * A run with no usable start time is skipped rather than failing the
+     * whole recompute; a missing distance or duration counts as zero.
+     */
+    static RunRecord toRunRecord(String id, Map<String, Object> data) {
+        if (data == null) return null;
+        Object start = data.get("startTime");
+        Instant startTime;
+        if (start instanceof Timestamp ts) {
+            startTime = ts.toSqlTimestamp().toInstant();
+        } else {
+            return null;
+        }
+        double distanceKm = data.get("distance") instanceof Number n ? n.doubleValue() : 0.0;
+        if (!Double.isFinite(distanceKm) || distanceKm < 0) distanceKm = 0.0;
+        long durationMs;
+        if (data.get("durationSeconds") instanceof Number secs) {
+            durationMs = Math.round(secs.doubleValue() * 1000.0);
+        } else if (data.get("duration") instanceof Number ms) {
+            durationMs = ms.longValue();
+        } else {
+            durationMs = 0L;
+        }
+        if (durationMs < 0) durationMs = 0L;
+        return new RunRecord(id, distanceKm, durationMs, startTime);
     }
 
     @Override

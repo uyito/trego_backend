@@ -265,4 +265,20 @@ class MetricsServiceTest {
         assertEquals(30.0, saved.getTargetKm());
         assertNull(saved.getTargetRuns());
     }
+
+    @Test
+    void runWithNoRecordedTimeIsCountedButSetsNoPacePr() {
+        repo.runsByUser.put(UID, List.of(
+                run("zero", "2026-04-21T08:00:00Z", 6.0, 0L),
+                run("real", "2026-04-20T08:00:00Z", 5.0, 1_500_000L)
+        ));
+        service.recompute(UID);
+        MetricsSnapshotDto dto = repo.snapshotsByUser.get(UID).dto;
+
+        assertEquals(2, dto.getTotals().getTotalRuns());
+        assertEquals(11.0, dto.getTotals().getTotalKm(), 1e-9);
+        assertEquals("real", dto.getPrs().getFastest5k().getRunId());
+        assertEquals("real", dto.getPrs().getFastest1k().getRunId());
+        assertEquals("zero", dto.getPrs().getLongestDistance().getRunId());
+    }
 }
