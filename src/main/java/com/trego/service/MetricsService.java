@@ -67,6 +67,9 @@ public class MetricsService {
      */
     public RecomputeResultDto recompute(String uid) {
         long started = System.currentTimeMillis();
+        // Count the stored documents first and keep that number for the staleness
+        // check, so a document readRuns skips can't force a recompute on every read.
+        int runDocCount = repo.countRuns(uid);
         List<RunRecord> runs = repo.readRuns(uid);
 
         // Accumulators
@@ -74,6 +77,8 @@ public class MetricsService {
         LifetimeTotalsDto totals = new LifetimeTotalsDto();
         Map<LocalDate, DailyAggregate> dailyByDate = new HashMap<>();
         Map<String, WeeklyMetricsDto> weeklyByIsoWeek = new HashMap<>();
+        // Per week: {km, ms} of runs that have both distance and time, for average pace.
+        Map<String, double[]> pacedByIsoWeek = new HashMap<>();
 
         for (RunRecord run : runs) {
             // A run with no recorded time has no real pace; keep it out of the pace PRs.
@@ -137,12 +142,18 @@ public class MetricsService {
             wk.setTotalRuns(wk.getTotalRuns() + 1);
             wk.setTotalTimeMs(wk.getTotalTimeMs() + run.getDurationMs());
             if (run.getDistanceKm() > wk.getLongestKm()) wk.setLongestKm(run.getDistanceKm());
+            if (hasPace) {
+                double[] paced = pacedByIsoWeek.computeIfAbsent(isoWeek, k -> new double[2]);
+                paced[0] += run.getDistanceKm();
+                paced[1] += run.getDurationMs();
+            }
         }
 
         // avgPaceSecPerKm fill-in for each weekly bucket
         for (WeeklyMetricsDto w : weeklyByIsoWeek.values()) {
-            w.setAvgPaceSecPerKm(w.getTotalKm() > 0
-                    ? Math.round((w.getTotalTimeMs() / 1000.0) / w.getTotalKm())
+            double[] paced = pacedByIsoWeek.get(w.getIsoYearWeek());
+            w.setAvgPaceSecPerKm(paced != null && paced[0] > 0
+                    ? Math.round((paced[1] / 1000.0) / paced[0])
                     : 0L);
         }
 
@@ -163,7 +174,7 @@ public class MetricsService {
         dto.setHistory(history);
 
         // Persist
-        StoredSnapshot stored = new StoredSnapshot(SCHEMA_VERSION, runs.size(), dto);
+        StoredSnapshot stored = new StoredSnapshot(SCHEMA_VERSION, runDocCount, dto);
         repo.writeSnapshot(uid, stored, dailyByDate);
 
         long duration = System.currentTimeMillis() - started;

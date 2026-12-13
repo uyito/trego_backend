@@ -280,5 +280,22 @@ class MetricsServiceTest {
         assertEquals("real", dto.getPrs().getFastest5k().getRunId());
         assertEquals("real", dto.getPrs().getFastest1k().getRunId());
         assertEquals("zero", dto.getPrs().getLongestDistance().getRunId());
+        // Both runs are in ISO week 2026-W17; average pace uses only the timed run.
+        assertEquals(300L, dto.getThisWeek().getAvgPaceSecPerKm());
+        assertEquals(11.0, dto.getThisWeek().getTotalKm(), 1e-9);
+    }
+
+    @Test
+    void unreadableRunDocumentDoesNotForceRecomputeOnEveryRead() {
+        repo.runsByUser.put(UID, List.of(run("real", "2026-04-20T08:00:00Z", 5.0, 1_500_000L)));
+        repo.unreadableRunDocsByUser.put(UID, 1);
+
+        service.getSnapshot(UID);
+        assertEquals(1, repo.readRunsCalls);
+        assertEquals(2, repo.snapshotsByUser.get(UID).runCountAtCompute);
+
+        service.getSnapshot(UID);
+        assertEquals(1, repo.readRunsCalls, "second read must use the stored snapshot");
+        assertEquals(1, repo.snapshotsByUser.get(UID).dto.getTotals().getTotalRuns());
     }
 }

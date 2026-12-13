@@ -21,7 +21,7 @@ class RunRecordMappingTest {
         Map<String, Object> m = new HashMap<>();
         m.put("userId", "u1");
         m.put("startTime", Timestamp.ofTimeSecondsAndNanos(START.getEpochSecond(), 0));
-        m.put("durationSeconds", 1453);
+        m.put("durationSeconds", 1453L); // Firestore returns whole numbers as Long
         m.put("distance", 5.2);
         m.put("averagePace", 4.66);
         return m;
@@ -70,6 +70,44 @@ class RunRecordMappingTest {
         RunRecord r = FirestoreMetricsRepository.toRunRecord("r", m);
         assertEquals(0.0, r.getDistanceKm());
         assertEquals(0L, r.getDurationMs());
+    }
+
+    @Test
+    void wholeNumberDoubleDurationIsRead() {
+        Map<String, Object> m = appRun();
+        m.put("durationSeconds", 1453.0);
+        assertEquals(1_453_000L, FirestoreMetricsRepository.toRunRecord("r", m).getDurationMs());
+    }
+
+    @Test
+    void nullDurationSecondsFallsBackToLegacyDuration() {
+        Map<String, Object> m = appRun();
+        m.put("durationSeconds", null);
+        m.put("duration", 600_000L);
+        assertEquals(600_000L, FirestoreMetricsRepository.toRunRecord("r", m).getDurationMs());
+    }
+
+    @Test
+    void infiniteOrImpossiblyLargeValuesCountAsZero() {
+        Map<String, Object> m = appRun();
+        m.put("distance", Double.POSITIVE_INFINITY);
+        m.put("durationSeconds", Double.POSITIVE_INFINITY);
+        RunRecord r = FirestoreMetricsRepository.toRunRecord("r", m);
+        assertEquals(0.0, r.getDistanceKm());
+        assertEquals(0L, r.getDurationMs());
+
+        m.put("distance", 5_000.0);              // over 1000 km
+        m.put("durationSeconds", 9_300_000_000_000_000L); // would overflow ms
+        r = FirestoreMetricsRepository.toRunRecord("r", m);
+        assertEquals(0.0, r.getDistanceKm());
+        assertEquals(0L, r.getDurationMs());
+
+        m.remove("durationSeconds");
+        m.put("duration", Double.POSITIVE_INFINITY);
+        assertEquals(0L, FirestoreMetricsRepository.toRunRecord("r", m).getDurationMs());
+
+        m.put("duration", 8L * 24 * 60 * 60 * 1000); // 8 days
+        assertEquals(0L, FirestoreMetricsRepository.toRunRecord("r", m).getDurationMs());
     }
 
     @Test
