@@ -6,6 +6,8 @@ import com.trego.repository.MetricsRepository;
 import com.trego.repository.MetricsRepository.DailyAggregate;
 import com.trego.repository.MetricsRepository.StoredSnapshot;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.time.*;
@@ -14,6 +16,7 @@ import java.util.*;
 
 @Service
 public class MetricsService {
+    private static final Logger log = LoggerFactory.getLogger(MetricsService.class);
     public static final int SCHEMA_VERSION = 1;
     public static final int HISTORY_WEEKS = 12;
     public static final Duration STALE_AFTER = Duration.ofHours(24);
@@ -67,31 +70,43 @@ public class MetricsService {
      */
     public RecomputeResultDto recompute(String uid) {
         long started = System.currentTimeMillis();
+        // Count the stored documents first and keep that number for the staleness
+        // check, so a document readRuns skips can't force a recompute on every read.
+        int runDocCount = repo.countRuns(uid);
         List<RunRecord> runs = repo.readRuns(uid);
+        if (runDocCount > runs.size()) {
+            // Includes documents with no startTime, which the ordered query never returns.
+            log.warn("Metrics recompute for {} used {} of {} stored run documents",
+                    uid, runs.size(), runDocCount);
+        }
 
         // Accumulators
         PrsDto prs = new PrsDto();
         LifetimeTotalsDto totals = new LifetimeTotalsDto();
         Map<LocalDate, DailyAggregate> dailyByDate = new HashMap<>();
         Map<String, WeeklyMetricsDto> weeklyByIsoWeek = new HashMap<>();
+        // Per week: {km, ms} of runs that have both distance and time, for average pace.
+        Map<String, double[]> pacedByIsoWeek = new HashMap<>();
 
         for (RunRecord run : runs) {
-            long paceSecPerKm = run.getDistanceKm() > 0
+            // A run with no recorded time has no real pace; keep it out of the pace PRs.
+            boolean hasPace = run.getDistanceKm() > 0 && run.getDurationMs() > 0;
+            long paceSecPerKm = hasPace
                     ? Math.round((run.getDurationMs() / 1000.0) / run.getDistanceKm())
                     : Long.MAX_VALUE;
 
             // PRs
-            if (run.getDistanceKm() >= 1.0) {
+            if (hasPace && run.getDistanceKm() >= 1.0) {
                 if (prs.getFastest1k() == null || paceSecPerKm < prs.getFastest1k().getPaceSecPerKm()) {
                     prs.setFastest1k(makePacePr(run, paceSecPerKm));
                 }
             }
-            if (run.getDistanceKm() >= 5.0) {
+            if (hasPace && run.getDistanceKm() >= 5.0) {
                 if (prs.getFastest5k() == null || paceSecPerKm < prs.getFastest5k().getPaceSecPerKm()) {
                     prs.setFastest5k(makePacePr(run, paceSecPerKm));
                 }
             }
-            if (run.getDistanceKm() >= 10.0) {
+            if (hasPace && run.getDistanceKm() >= 10.0) {
                 if (prs.getFastest10k() == null || paceSecPerKm < prs.getFastest10k().getPaceSecPerKm()) {
                     prs.setFastest10k(makePacePr(run, paceSecPerKm));
                 }
@@ -135,12 +150,18 @@ public class MetricsService {
             wk.setTotalRuns(wk.getTotalRuns() + 1);
             wk.setTotalTimeMs(wk.getTotalTimeMs() + run.getDurationMs());
             if (run.getDistanceKm() > wk.getLongestKm()) wk.setLongestKm(run.getDistanceKm());
+            if (hasPace) {
+                double[] paced = pacedByIsoWeek.computeIfAbsent(isoWeek, k -> new double[2]);
+                paced[0] += run.getDistanceKm();
+                paced[1] += run.getDurationMs();
+            }
         }
 
         // avgPaceSecPerKm fill-in for each weekly bucket
         for (WeeklyMetricsDto w : weeklyByIsoWeek.values()) {
-            w.setAvgPaceSecPerKm(w.getTotalKm() > 0
-                    ? Math.round((w.getTotalTimeMs() / 1000.0) / w.getTotalKm())
+            double[] paced = pacedByIsoWeek.get(w.getIsoYearWeek());
+            w.setAvgPaceSecPerKm(paced != null && paced[0] > 0
+                    ? Math.round((paced[1] / 1000.0) / paced[0])
                     : 0L);
         }
 
@@ -161,7 +182,7 @@ public class MetricsService {
         dto.setHistory(history);
 
         // Persist
-        StoredSnapshot stored = new StoredSnapshot(SCHEMA_VERSION, runs.size(), dto);
+        StoredSnapshot stored = new StoredSnapshot(SCHEMA_VERSION, runDocCount, dto);
         repo.writeSnapshot(uid, stored, dailyByDate);
 
         long duration = System.currentTimeMillis() - started;

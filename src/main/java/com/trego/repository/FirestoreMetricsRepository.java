@@ -6,6 +6,8 @@ import com.google.cloud.firestore.*;
 import com.trego.dto.*;
 import com.trego.model.RunRecord;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Repository;
 
@@ -17,6 +19,13 @@ import java.util.concurrent.ExecutionException;
 
 @Repository
 public class FirestoreMetricsRepository implements MetricsRepository {
+
+    private static final Logger log = LoggerFactory.getLogger(FirestoreMetricsRepository.class);
+
+    /** Longest believable single run; anything above is treated as bad data. */
+    static final long MAX_RUN_DURATION_MS = 7L * 24 * 60 * 60 * 1000;
+    /** Longest believable single run distance in km. */
+    static final double MAX_RUN_DISTANCE_KM = 1000.0;
 
     @Autowired
     private Firestore firestore;
@@ -30,18 +39,58 @@ public class FirestoreMetricsRepository implements MetricsRepository {
                     .orderBy("startTime", Query.Direction.ASCENDING)
                     .get().get();
             List<RunRecord> out = new ArrayList<>(snap.size());
+            List<String> skipped = new ArrayList<>();
             for (DocumentSnapshot d : snap.getDocuments()) {
-                out.add(new RunRecord(
-                        d.getId(),
-                        ((Number) d.get("distance")).doubleValue(),
-                        ((Number) d.get("duration")).longValue(),
-                        ((Timestamp) d.get("startTime")).toSqlTimestamp().toInstant()
-                ));
+                RunRecord run = toRunRecord(d.getId(), d.getData());
+                if (run != null) out.add(run);
+                else skipped.add(d.getId());
+            }
+            if (!skipped.isEmpty()) {
+                log.warn("readRuns skipped {} run(s) without a usable startTime for {}: {}",
+                        skipped.size(), uid, skipped.subList(0, Math.min(20, skipped.size())));
             }
             return out;
         } catch (InterruptedException | ExecutionException e) {
             throw new RuntimeException("readRuns failed for " + uid, e);
         }
+    }
+
+    /**
+     * Maps one users/{uid}/runs document to a RunRecord.
+     *
+     * <p>The app's Run.toMap writes {@code durationSeconds} (whole seconds),
+     * {@code distance} (km) and {@code startTime} (Timestamp). Older test data
+     * used {@code duration} in milliseconds, so that is read as a fallback.
+     * A run with no usable start time is skipped rather than failing the
+     * whole recompute; a missing, negative, non-finite or impossibly large
+     * distance or duration counts as zero.
+     */
+    static RunRecord toRunRecord(String id, Map<String, Object> data) {
+        if (data == null) return null;
+        Object start = data.get("startTime");
+        Instant startTime;
+        if (start instanceof Timestamp ts) {
+            startTime = ts.toSqlTimestamp().toInstant();
+        } else {
+            return null;
+        }
+        double distanceKm = finiteInRange(data.get("distance"), MAX_RUN_DISTANCE_KM);
+        double durationMs;
+        Object secs = data.get("durationSeconds");
+        if (secs instanceof Number n) {
+            durationMs = n.doubleValue() * 1000.0;
+        } else {
+            durationMs = data.get("duration") instanceof Number ms ? ms.doubleValue() : 0.0;
+        }
+        durationMs = finiteInRange(durationMs, MAX_RUN_DURATION_MS);
+        return new RunRecord(id, distanceKm, Math.round(durationMs), startTime);
+    }
+
+    /** The value if it is a finite number in [0, max]; otherwise 0. */
+    private static double finiteInRange(Object value, double max) {
+        if (!(value instanceof Number n)) return 0.0;
+        double v = n.doubleValue();
+        return Double.isFinite(v) && v >= 0 && v <= max ? v : 0.0;
     }
 
     @Override
