@@ -29,7 +29,7 @@ public class OpenAIService {
     
     /**
      * How long one model call may take. Below the 60 s proxy timeout in deployment/nginx.conf and
-     * the app's 60 s wait for a coach answer, so a slow answer fails cleanly instead of being
+     * the app's 70 s wait for a coach answer, so a slow answer fails cleanly instead of being
      * cut off while the model is still working (and paid for twice on retry).
      */
     static final Duration MODEL_TIMEOUT = Duration.ofSeconds(45);
@@ -145,9 +145,10 @@ public class OpenAIService {
         
         // Outside the try: a missing API key is a server setup fault (500), not something a
         // retry will fix, so it must not come back as a retryable 503.
+        // The prompt is built outside the try too: a bug there is a 500, not a retryable 503.
         OpenAiService client = getOpenAiService();
+        String prompt = buildCoachChatPrompt(profile, message, context);
         try {
-            String prompt = buildCoachChatPrompt(profile, message, context);
             String response = callOpenAI(client, prompt);
             
             logger.info("AI coach response generated for user: {}", profile.getUserId());

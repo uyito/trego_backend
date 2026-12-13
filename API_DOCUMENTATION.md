@@ -473,6 +473,8 @@ These checks run before the AI model is called, so a rejected message costs noth
 Users with no fitness profile yet are answered from an empty one. If the model call fails or takes
 longer than 45 seconds in all, the reply is `503` `AI_COACH_CHAT_002` with a `Retry-After: 30` header (nothing
 is stored, so the app can resend the same message). Any other server fault is `500` `AI_COACH_CHAT_001`.
+The 45 seconds covers the model call only; reading the user's recent workouts and meals comes first,
+so a very slow database can still end in the proxy's `504`. Apps should treat that like the `503`.
 
 Paid state lives in Firestore at `billing/{USER|CLUB}_{ownerId}` and is written only by the
 signature-verified Stripe webhook. For individual plans the webhook also copies
