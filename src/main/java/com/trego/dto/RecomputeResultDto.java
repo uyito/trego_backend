@@ -4,6 +4,7 @@ import java.time.Instant;
 
 public class RecomputeResultDto {
     private Instant recomputedAt;
+    /** Runs used in the recompute; can be lower than the stored run documents if some were unreadable. */
     private int runCount;
     private long durationMs;
 

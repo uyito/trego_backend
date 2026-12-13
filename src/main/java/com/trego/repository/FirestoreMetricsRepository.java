@@ -47,7 +47,7 @@ public class FirestoreMetricsRepository implements MetricsRepository {
             }
             if (!skipped.isEmpty()) {
                 log.warn("readRuns skipped {} run(s) without a usable startTime for {}: {}",
-                        skipped.size(), uid, skipped);
+                        skipped.size(), uid, skipped.subList(0, Math.min(20, skipped.size())));
             }
             return out;
         } catch (InterruptedException | ExecutionException e) {

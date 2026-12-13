@@ -6,6 +6,8 @@ import com.trego.repository.MetricsRepository;
 import com.trego.repository.MetricsRepository.DailyAggregate;
 import com.trego.repository.MetricsRepository.StoredSnapshot;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.time.*;
@@ -14,6 +16,7 @@ import java.util.*;
 
 @Service
 public class MetricsService {
+    private static final Logger log = LoggerFactory.getLogger(MetricsService.class);
     public static final int SCHEMA_VERSION = 1;
     public static final int HISTORY_WEEKS = 12;
     public static final Duration STALE_AFTER = Duration.ofHours(24);
@@ -71,6 +74,11 @@ public class MetricsService {
         // check, so a document readRuns skips can't force a recompute on every read.
         int runDocCount = repo.countRuns(uid);
         List<RunRecord> runs = repo.readRuns(uid);
+        if (runDocCount > runs.size()) {
+            // Includes documents with no startTime, which the ordered query never returns.
+            log.warn("Metrics recompute for {} used {} of {} stored run documents",
+                    uid, runs.size(), runDocCount);
+        }
 
         // Accumulators
         PrsDto prs = new PrsDto();
