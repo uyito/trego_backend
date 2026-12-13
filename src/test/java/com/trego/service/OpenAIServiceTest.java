@@ -16,11 +16,12 @@ import static org.mockito.Mockito.when;
 class OpenAIServiceTest {
 
     @Test
-    void coachChatFailureIsAnErrorNotACannedAnswer() {
-        // No API key configured, so the model call fails before any network use.
+    void missingApiKeyIsASetupFaultNotARetryableOutage() {
+        // No API key configured: the controller maps this to 500, not a 503 with Retry-After.
         OpenAIService service = new OpenAIService();
         assertThatThrownBy(() -> service.generateCoachResponse(new UserProfile("alice"), "hi", Map.of()))
-                .isInstanceOf(OpenAIService.CoachUnavailableException.class);
+                .isInstanceOf(IllegalStateException.class)
+                .isNotInstanceOf(OpenAIService.CoachUnavailableException.class);
     }
 
     @Test
@@ -48,7 +49,28 @@ class OpenAIServiceTest {
     }
 
     @Test
-    void modelTimeoutIsBelowTheProxyAndAppTimeouts() {
+    void theModelClientCapsTheWholeCall() throws Exception {
+        OpenAIService service = new OpenAIService();
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "apiKey", "sk-test");
+        OpenAiService client = service.getOpenAiService();
+        // The OkHttp client sits behind the retrofit API; find it and check its limits.
+        okhttp3.OkHttpClient http = findOkHttp(client);
+        assertThat(http.callTimeoutMillis()).isEqualTo(OpenAIService.MODEL_TIMEOUT.toMillis());
         assertThat(OpenAIService.MODEL_TIMEOUT.getSeconds()).isLessThan(60);
+    }
+
+    private static okhttp3.OkHttpClient findOkHttp(OpenAiService client) throws Exception {
+        Object api = org.springframework.test.util.ReflectionTestUtils.getField(client, "api");
+        java.lang.reflect.InvocationHandler handler = java.lang.reflect.Proxy.getInvocationHandler(api);
+        for (Class<?> c = handler.getClass(); c != null; c = c.getSuperclass()) {
+            for (java.lang.reflect.Field f : c.getDeclaredFields()) {
+                f.setAccessible(true);
+                Object v = f.get(handler);
+                if (v instanceof retrofit2.Retrofit r) {
+                    return (okhttp3.OkHttpClient) r.callFactory();
+                }
+            }
+        }
+        throw new AssertionError("no Retrofit behind the OpenAI API proxy");
     }
 }

@@ -113,4 +113,28 @@ class AICoachControllerTest extends SecuredControllerTestBase {
                 .andExpect(jsonPath("$.success").value(false))
                 .andExpect(jsonPath("$.error.code").value("AI_COACH_CHAT_002"));
     }
+
+    @Test
+    void askReturns500OnAnyOtherServerFault() throws Exception {
+        when(premiumAccessService.hasPremium(any())).thenReturn(true);
+        when(aiCoachService.chatWithAICoach(eq("alice"), eq("hi")))
+                .thenThrow(new java.util.concurrent.ExecutionException("firestore", new RuntimeException()));
+        mvc.perform(post("/ai-coach/ask").with(authenticatedAs("alice"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"message\":\"hi\"}"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(header().doesNotExist("Retry-After"))
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.error.code").value("AI_COACH_CHAT_001"));
+    }
+
+    @Test
+    void askReturns500WhenTheModelIsNotConfigured() throws Exception {
+        when(premiumAccessService.hasPremium(any())).thenReturn(true);
+        when(aiCoachService.chatWithAICoach(eq("alice"), eq("hi")))
+                .thenThrow(new IllegalStateException("OpenAI API key is not configured"));
+        mvc.perform(post("/ai-coach/ask").with(authenticatedAs("alice"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"message\":\"hi\"}"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.error.code").value("AI_COACH_CHAT_001"));
+    }
 }

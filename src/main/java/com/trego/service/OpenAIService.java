@@ -4,7 +4,9 @@ import com.theokanning.openai.completion.chat.ChatCompletionRequest;
 import com.theokanning.openai.completion.chat.ChatCompletionResult;
 import com.theokanning.openai.completion.chat.ChatMessage;
 import com.theokanning.openai.completion.chat.ChatMessageRole;
+import com.theokanning.openai.client.OpenAiApi;
 import com.theokanning.openai.service.OpenAiService;
+import okhttp3.OkHttpClient;
 import com.trego.model.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -37,7 +39,14 @@ public class OpenAIService {
         if (apiKey == null || apiKey.isEmpty()) {
             throw new IllegalStateException("OpenAI API key is not configured");
         }
-        return new OpenAiService(apiKey, MODEL_TIMEOUT);
+        // readTimeout alone only limits the gap between bytes; callTimeout caps the whole call
+        // (connect, write and read), so a slow answer really ends at MODEL_TIMEOUT.
+        OkHttpClient client = OpenAiService.defaultClient(apiKey, MODEL_TIMEOUT).newBuilder()
+                .callTimeout(MODEL_TIMEOUT)
+                .build();
+        OpenAiApi api = OpenAiService.defaultRetrofit(client, OpenAiService.defaultObjectMapper())
+                .create(OpenAiApi.class);
+        return new OpenAiService(api, client.dispatcher().executorService());
     }
     
     public WorkoutPlan generatePersonalizedWorkout(UserProfile profile) {
@@ -134,9 +143,12 @@ public class OpenAIService {
     public String generateCoachResponse(UserProfile profile, String message, Map<String, Object> context) {
         logger.info("Generating AI coach response for user: {}", profile.getUserId());
         
+        // Outside the try: a missing API key is a server setup fault (500), not something a
+        // retry will fix, so it must not come back as a retryable 503.
+        OpenAiService client = getOpenAiService();
         try {
             String prompt = buildCoachChatPrompt(profile, message, context);
-            String response = callOpenAI(prompt);
+            String response = callOpenAI(client, prompt);
             
             logger.info("AI coach response generated for user: {}", profile.getUserId());
             return response.trim();
@@ -175,8 +187,11 @@ public class OpenAIService {
     }
     
     private String callOpenAI(String prompt) {
-        OpenAiService service = getOpenAiService();
-        
+        return callOpenAI(getOpenAiService(), prompt);
+    }
+
+    private String callOpenAI(OpenAiService service, String prompt) {
+
         List<ChatMessage> messages = Arrays.asList(
             new ChatMessage(ChatMessageRole.SYSTEM.value(), 
                 "You are a certified fitness trainer and nutritionist with expertise in personalized workout plans and nutrition advice. " +
