@@ -21,6 +21,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -108,7 +109,8 @@ class AICoachControllerTest extends SecuredControllerTestBase {
         mvc.perform(post("/ai-coach/ask").with(authenticatedAs("alice"))
                         .contentType(MediaType.APPLICATION_JSON).content("{\"message\":\"hi\"}"))
                 .andExpect(status().isServiceUnavailable())
+                .andExpect(header().string("Retry-After", "30"))
                 .andExpect(jsonPath("$.success").value(false))
-                .andExpect(jsonPath("$.error.code").value("AI_COACH_CHAT_001"));
+                .andExpect(jsonPath("$.error.code").value("AI_COACH_CHAT_002"));
     }
 }

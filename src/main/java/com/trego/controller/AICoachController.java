@@ -3,10 +3,13 @@ package com.trego.controller;
 import com.trego.dto.ApiResponse;
 import com.trego.security.FirebaseUserPrincipal;
 import com.trego.security.PremiumRequired;
+import com.trego.service.OpenAIService.CoachUnavailableException;
 import com.trego.service.AICoachService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -88,16 +91,18 @@ public class AICoachController {
             
             return ResponseEntity.ok(ApiResponse.success("AI coach response generated", response));
             
-        } catch (com.trego.service.OpenAIService.CoachUnavailableException e) {
-            return ResponseEntity.status(503)
-                    .body(ApiResponse.error("Your coach couldn't answer just now. Please try again.", "AI_COACH_CHAT_001"));
+        } catch (CoachUnavailableException e) {
+            logger.warn("AI coach chat unavailable for user {}: {}", principal.getFirebaseUid(), e.getMessage());
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .header(HttpHeaders.RETRY_AFTER, "30")
+                    .body(ApiResponse.error("Your coach couldn't answer just now. Please try again.", "AI_COACH_CHAT_002"));
         } catch (IllegalArgumentException e) {
             logger.warn("AI coach chat access denied for user {}: {}", principal.getFirebaseUid(), e.getMessage());
             return ResponseEntity.status(403)
                     .body(ApiResponse.error(e.getMessage(), "ACCESS_DENIED"));
         } catch (Exception e) {
             logger.error("AI coach chat failed for user {}: {}", principal.getFirebaseUid(), e.getMessage());
-            return ResponseEntity.badRequest()
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                     .body(ApiResponse.error("Failed to get AI coach response", "AI_COACH_CHAT_001"));
         }
     }

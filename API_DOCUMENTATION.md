@@ -470,6 +470,9 @@ return `403` with error code `PREMIUM_REQUIRED`.
 an empty or unreadable body, or a missing, blank or non-text `message`, returns `400` `VAL_001`, and a longer one
 returns `400` `VAL_008`. Length counts UTF-16 units, so an emoji counts as 2. Free users get `403` `PREMIUM_REQUIRED` first.
 These checks run before the AI model is called, so a rejected message costs nothing.
+Users with no fitness profile yet are answered from an empty one. If the model call fails or takes
+longer than 45 seconds, the reply is `503` `AI_COACH_CHAT_002` with a `Retry-After: 30` header (nothing
+is stored, so the app can resend the same message). Any other server fault is `500` `AI_COACH_CHAT_001`.
 
 Paid state lives in Firestore at `billing/{USER|CLUB}_{ownerId}` and is written only by the
 signature-verified Stripe webhook. For individual plans the webhook also copies

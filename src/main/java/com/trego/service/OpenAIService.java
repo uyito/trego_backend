@@ -25,11 +25,19 @@ public class OpenAIService {
     @Value("${openai.model:gpt-3.5-turbo}")
     private String model;
     
-    private OpenAiService getOpenAiService() {
+    /**
+     * How long one model call may take. Below the 60 s proxy timeout in deployment/nginx.conf and
+     * the app's 60 s wait for a coach answer, so a slow answer fails cleanly instead of being
+     * cut off while the model is still working (and paid for twice on retry).
+     */
+    static final Duration MODEL_TIMEOUT = Duration.ofSeconds(45);
+
+    /** Package-private so tests can stand in a client that fails. */
+    OpenAiService getOpenAiService() {
         if (apiKey == null || apiKey.isEmpty()) {
             throw new IllegalStateException("OpenAI API key is not configured");
         }
-        return new OpenAiService(apiKey, Duration.ofMinutes(2));
+        return new OpenAiService(apiKey, MODEL_TIMEOUT);
     }
     
     public WorkoutPlan generatePersonalizedWorkout(UserProfile profile) {
@@ -493,13 +501,21 @@ public class OpenAIService {
             "Respond as a supportive, knowledgeable coach. Be encouraging, specific, and actionable. " +
             "Keep response under 150 words.",
             
-            profile.getFitnessGoals(),
-            profile.getExperience(),
+            describe(profile.getFitnessGoals()),
+            describe(profile.getExperience()),
             context,
             message
         );
     }
     
+    /** "not set" instead of "null" or "[]" for an empty profile, so the model doesn't echo them. */
+    static String describe(Object value) {
+        if (value == null) return "not set";
+        if (value instanceof java.util.Collection<?> c && c.isEmpty()) return "not set";
+        if (value instanceof String str && str.isBlank()) return "not set";
+        return value.toString();
+    }
+
     private Recipe parseRecipeFromResponse(String response) {
         Recipe recipe = new Recipe();
         
