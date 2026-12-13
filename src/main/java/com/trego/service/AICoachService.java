@@ -134,12 +134,9 @@ public class AICoachService {
             throw new IllegalArgumentException("AI Coach chat requires premium subscription");
         }
         
-        Optional<UserProfile> profileOpt = userProfileRepository.findByUserId(userId);
-        if (profileOpt.isEmpty()) {
-            throw new IllegalArgumentException("User profile not found");
-        }
-        
-        UserProfile profile = profileOpt.get();
+        // Accounts made before default profiles existed have none; answer from an empty
+        // profile instead of refusing (the app has no screen to create one).
+        UserProfile profile = userProfileRepository.findByUserId(userId).orElseGet(() -> new UserProfile(userId));
         Map<String, Object> context = getProgressAnalysis(userId);
         
         return openAIService.generateCoachResponse(profile, message, context);

@@ -21,6 +21,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -98,5 +99,42 @@ class AICoachControllerTest extends SecuredControllerTestBase {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.error.code").value("PREMIUM_REQUIRED"));
         verifyNoInteractions(aiCoachService);
+    }
+
+    @Test
+    void askReturns503WhenTheModelFails() throws Exception {
+        when(premiumAccessService.hasPremium(any())).thenReturn(true);
+        when(aiCoachService.chatWithAICoach(eq("alice"), eq("hi")))
+                .thenThrow(new com.trego.service.OpenAIService.CoachUnavailableException("down", new RuntimeException()));
+        mvc.perform(post("/ai-coach/ask").with(authenticatedAs("alice"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"message\":\"hi\"}"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(header().string("Retry-After", "30"))
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.error.code").value("AI_COACH_CHAT_002"));
+    }
+
+    @Test
+    void askReturns500OnAnyOtherServerFault() throws Exception {
+        when(premiumAccessService.hasPremium(any())).thenReturn(true);
+        when(aiCoachService.chatWithAICoach(eq("alice"), eq("hi")))
+                .thenThrow(new java.util.concurrent.ExecutionException("firestore", new RuntimeException()));
+        mvc.perform(post("/ai-coach/ask").with(authenticatedAs("alice"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"message\":\"hi\"}"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(header().doesNotExist("Retry-After"))
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.error.code").value("AI_COACH_CHAT_001"));
+    }
+
+    @Test
+    void askReturns500WhenTheModelIsNotConfigured() throws Exception {
+        when(premiumAccessService.hasPremium(any())).thenReturn(true);
+        when(aiCoachService.chatWithAICoach(eq("alice"), eq("hi")))
+                .thenThrow(new IllegalStateException("OpenAI API key is not configured"));
+        mvc.perform(post("/ai-coach/ask").with(authenticatedAs("alice"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"message\":\"hi\"}"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.error.code").value("AI_COACH_CHAT_001"));
     }
 }

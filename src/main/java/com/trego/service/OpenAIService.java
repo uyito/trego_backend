@@ -4,7 +4,9 @@ import com.theokanning.openai.completion.chat.ChatCompletionRequest;
 import com.theokanning.openai.completion.chat.ChatCompletionResult;
 import com.theokanning.openai.completion.chat.ChatMessage;
 import com.theokanning.openai.completion.chat.ChatMessageRole;
+import com.theokanning.openai.client.OpenAiApi;
 import com.theokanning.openai.service.OpenAiService;
+import okhttp3.OkHttpClient;
 import com.trego.model.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,11 +27,26 @@ public class OpenAIService {
     @Value("${openai.model:gpt-3.5-turbo}")
     private String model;
     
-    private OpenAiService getOpenAiService() {
+    /**
+     * How long one model call may take. Below the 60 s proxy timeout in deployment/nginx.conf and
+     * the app's 70 s wait for a coach answer, so a slow answer fails cleanly instead of being
+     * cut off while the model is still working (and paid for twice on retry).
+     */
+    static final Duration MODEL_TIMEOUT = Duration.ofSeconds(45);
+
+    /** Package-private so tests can stand in a client that fails. */
+    OpenAiService getOpenAiService() {
         if (apiKey == null || apiKey.isEmpty()) {
             throw new IllegalStateException("OpenAI API key is not configured");
         }
-        return new OpenAiService(apiKey, Duration.ofMinutes(2));
+        // readTimeout alone only limits the gap between bytes; callTimeout caps the whole call
+        // (connect, write and read), so a slow answer really ends at MODEL_TIMEOUT.
+        OkHttpClient client = OpenAiService.defaultClient(apiKey, MODEL_TIMEOUT).newBuilder()
+                .callTimeout(MODEL_TIMEOUT)
+                .build();
+        OpenAiApi api = OpenAiService.defaultRetrofit(client, OpenAiService.defaultObjectMapper())
+                .create(OpenAiApi.class);
+        return new OpenAiService(api, client.dispatcher().executorService());
     }
     
     public WorkoutPlan generatePersonalizedWorkout(UserProfile profile) {
@@ -126,16 +143,29 @@ public class OpenAIService {
     public String generateCoachResponse(UserProfile profile, String message, Map<String, Object> context) {
         logger.info("Generating AI coach response for user: {}", profile.getUserId());
         
+        // Outside the try: a missing API key is a server setup fault (500), not something a
+        // retry will fix, so it must not come back as a retryable 503.
+        // The prompt is built outside the try too: a bug there is a 500, not a retryable 503.
+        OpenAiService client = getOpenAiService();
+        String prompt = buildCoachChatPrompt(profile, message, context);
         try {
-            String prompt = buildCoachChatPrompt(profile, message, context);
-            String response = callOpenAI(prompt);
+            String response = callOpenAI(client, prompt);
             
             logger.info("AI coach response generated for user: {}", profile.getUserId());
             return response.trim();
             
         } catch (Exception e) {
             logger.error("Failed to generate AI coach response for user {}: {}", profile.getUserId(), e.getMessage(), e);
-            return "I'm having trouble connecting right now. Please try again later or check out your progress analytics for insights!";
+            // Not a canned 200: the app shows a reply as the coach's real answer and drops the
+            // question, so a failure has to reach it as a failure it can retry.
+            throw new CoachUnavailableException("AI coach response failed", e);
+        }
+    }
+
+    /** The model call for a coach chat answer failed; the controller maps it to 503. */
+    public static class CoachUnavailableException extends RuntimeException {
+        public CoachUnavailableException(String message, Throwable cause) {
+            super(message, cause);
         }
     }
     
@@ -158,8 +188,11 @@ public class OpenAIService {
     }
     
     private String callOpenAI(String prompt) {
-        OpenAiService service = getOpenAiService();
-        
+        return callOpenAI(getOpenAiService(), prompt);
+    }
+
+    private String callOpenAI(OpenAiService service, String prompt) {
+
         List<ChatMessage> messages = Arrays.asList(
             new ChatMessage(ChatMessageRole.SYSTEM.value(), 
                 "You are a certified fitness trainer and nutritionist with expertise in personalized workout plans and nutrition advice. " +
@@ -484,13 +517,21 @@ public class OpenAIService {
             "Respond as a supportive, knowledgeable coach. Be encouraging, specific, and actionable. " +
             "Keep response under 150 words.",
             
-            profile.getFitnessGoals(),
-            profile.getExperience(),
+            describe(profile.getFitnessGoals()),
+            describe(profile.getExperience()),
             context,
             message
         );
     }
     
+    /** "not set" instead of "null" or "[]" for an empty profile, so the model doesn't echo them. */
+    static String describe(Object value) {
+        if (value == null) return "not set";
+        if (value instanceof java.util.Collection<?> c && c.isEmpty()) return "not set";
+        if (value instanceof String str && str.isBlank()) return "not set";
+        return value.toString();
+    }
+
     private Recipe parseRecipeFromResponse(String response) {
         Recipe recipe = new Recipe();
         
