@@ -135,7 +135,16 @@ public class OpenAIService {
             
         } catch (Exception e) {
             logger.error("Failed to generate AI coach response for user {}: {}", profile.getUserId(), e.getMessage(), e);
-            return "I'm having trouble connecting right now. Please try again later or check out your progress analytics for insights!";
+            // Not a canned 200: the app shows a reply as the coach's real answer and drops the
+            // question, so a failure has to reach it as a failure it can retry.
+            throw new CoachUnavailableException("AI coach response failed", e);
+        }
+    }
+
+    /** The model call for a coach chat answer failed; the controller maps it to 503. */
+    public static class CoachUnavailableException extends RuntimeException {
+        public CoachUnavailableException(String message, Throwable cause) {
+            super(message, cause);
         }
     }
     

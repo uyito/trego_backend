@@ -99,4 +99,16 @@ class AICoachControllerTest extends SecuredControllerTestBase {
                 .andExpect(jsonPath("$.error.code").value("PREMIUM_REQUIRED"));
         verifyNoInteractions(aiCoachService);
     }
+
+    @Test
+    void askReturns503WhenTheModelFails() throws Exception {
+        when(premiumAccessService.hasPremium(any())).thenReturn(true);
+        when(aiCoachService.chatWithAICoach(eq("alice"), eq("hi")))
+                .thenThrow(new com.trego.service.OpenAIService.CoachUnavailableException("down", new RuntimeException()));
+        mvc.perform(post("/ai-coach/ask").with(authenticatedAs("alice"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"message\":\"hi\"}"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.error.code").value("AI_COACH_CHAT_001"));
+    }
 }

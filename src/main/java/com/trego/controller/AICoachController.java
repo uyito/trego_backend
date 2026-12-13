@@ -88,6 +88,9 @@ public class AICoachController {
             
             return ResponseEntity.ok(ApiResponse.success("AI coach response generated", response));
             
+        } catch (com.trego.service.OpenAIService.CoachUnavailableException e) {
+            return ResponseEntity.status(503)
+                    .body(ApiResponse.error("Your coach couldn't answer just now. Please try again.", "AI_COACH_CHAT_001"));
         } catch (IllegalArgumentException e) {
             logger.warn("AI coach chat access denied for user {}: {}", principal.getFirebaseUid(), e.getMessage());
             return ResponseEntity.status(403)
